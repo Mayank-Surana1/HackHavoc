@@ -1,3 +1,4 @@
+
 import json
 import random
 from collections import defaultdict, deque
@@ -15,6 +16,7 @@ from ..models import (
     CentreProfile,
     CentreStatus,
     Paper,
+    PaperAccessCode,
     PaperStatus,
     Question,
     Role,
@@ -26,6 +28,7 @@ from ..schemas import PaperGenerate, PaperOut, VoteIn
 from ..security import decrypt_paper, encrypt_paper
 from .common import paper_outputs, record_audit
 
+
 router = APIRouter(prefix="/papers", tags=["papers"])
 
 _APPROVAL_THRESHOLD = 3
@@ -33,15 +36,18 @@ _TRUSTEE_COUNT = 5
 _QUESTIONS_PER_TOPIC = 9
 _TOPIC_COUNT = 10
 _MAX_QUESTIONS_PER_SETTER = 6
+_EXAM_DURATION_HOURS = 3
 
 
 def _select_questions(db: Session) -> list[Question]:
     approved = db.scalars(
         select(Question).where(Question.status == "approved")
     ).all()
+
     by_topic_and_setter: dict[str, dict[UUID, list[Question]]] = defaultdict(
         lambda: defaultdict(list)
     )
+
     for question in approved:
         by_topic_and_setter[question.topic][question.setter_id].append(question)
 
@@ -49,11 +55,15 @@ def _select_questions(db: Session) -> list[Question]:
         (
             topic
             for topic, groups in by_topic_and_setter.items()
-            if sum(len(questions) for questions in groups.values()) >= _QUESTIONS_PER_TOPIC
+            if sum(len(questions) for questions in groups.values())
+            >= _QUESTIONS_PER_TOPIC
         ),
-        key=lambda topic: sum(len(items) for items in by_topic_and_setter[topic].values()),
+        key=lambda topic: sum(
+            len(items) for items in by_topic_and_setter[topic].values()
+        ),
         reverse=True,
     )[:_TOPIC_COUNT]
+
     if len(topics) < _TOPIC_COUNT:
         raise HTTPException(
             409,
@@ -61,15 +71,23 @@ def _select_questions(db: Session) -> list[Question]:
         )
 
     setters = sorted(
-        {setter_id for topic in topics for setter_id in by_topic_and_setter[topic]},
+        {
+            setter_id
+            for topic in topics
+            for setter_id in by_topic_and_setter[topic]
+        },
         key=str,
     )
+
     source = 0
     topic_nodes = {topic: index + 1 for index, topic in enumerate(topics)}
     setter_offset = 1 + len(topics)
+
     setter_nodes = {
-        setter_id: setter_offset + index for index, setter_id in enumerate(setters)
+        setter_id: setter_offset + index
+        for index, setter_id in enumerate(setters)
     }
+
     sink = setter_offset + len(setters)
     adjacency: dict[int, list[int]] = defaultdict(list)
     residual: dict[tuple[int, int], int] = {}
@@ -83,41 +101,56 @@ def _select_questions(db: Session) -> list[Question]:
 
     for topic in topics:
         add_edge(source, topic_nodes[topic], _QUESTIONS_PER_TOPIC)
+
         for setter_id, questions in by_topic_and_setter[topic].items():
             capacity = len(questions)
             group_capacities[(topic, setter_id)] = capacity
             add_edge(topic_nodes[topic], setter_nodes[setter_id], capacity)
+
     for setter_id in setters:
-        add_edge(setter_nodes[setter_id], sink, _MAX_QUESTIONS_PER_SETTER)
+        add_edge(
+            setter_nodes[setter_id],
+            sink,
+            _MAX_QUESTIONS_PER_SETTER,
+        )
 
     flow = 0
+
     while True:
         parent: dict[int, int | None] = {source: None}
         pending = deque([source])
+
         while pending and sink not in parent:
             node = pending.popleft()
+
             for neighbor in adjacency[node]:
                 if neighbor not in parent and residual[(node, neighbor)] > 0:
                     parent[neighbor] = node
                     pending.append(neighbor)
+
         if sink not in parent:
             break
 
         increment = 90
         node = sink
+
         while parent[node] is not None:
             previous = parent[node]
             increment = min(increment, residual[(previous, node)])
             node = previous
+
         node = sink
+
         while parent[node] is not None:
             previous = parent[node]
             residual[(previous, node)] -= increment
             residual[(node, previous)] += increment
             node = previous
+
         flow += increment
 
     required = _TOPIC_COUNT * _QUESTIONS_PER_TOPIC
+
     if flow != required:
         raise HTTPException(
             409,
@@ -125,11 +158,17 @@ def _select_questions(db: Session) -> list[Question]:
         )
 
     selected: list[Question] = []
+
     for (topic, setter_id), capacity in group_capacities.items():
-        assigned = capacity - residual[(topic_nodes[topic], setter_nodes[setter_id])]
+        assigned = (
+            capacity
+            - residual[(topic_nodes[topic], setter_nodes[setter_id])]
+        )
+
         candidates = list(by_topic_and_setter[topic][setter_id])
         random.shuffle(candidates)
         selected.extend(candidates[:assigned])
+
     return selected
 
 
@@ -142,7 +181,9 @@ def _vote_counts(db: Session, paper: Paper) -> tuple[int, int]:
         )
         .group_by(TrusteeApproval.vote)
     )
+
     counts = {vote: count for vote, count in rows}
+
     return counts.get(Vote.APPROVE, 0), counts.get(Vote.REJECT, 0)
 
 
@@ -152,16 +193,54 @@ def generate_paper(
     admin: User = Depends(allow_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> PaperOut:
+
     now = datetime.now(timezone.utc)
+
+    # Validate release time.
     if payload.release_at.tzinfo is None or payload.release_at.utcoffset() is None:
-        raise HTTPException(422, "Release time must include a timezone")
+        raise HTTPException(
+            422,
+            "Release time must include a timezone",
+        )
+
+    # Validate examination start time.
+    if (
+        payload.exam_start_at.tzinfo is None
+        or payload.exam_start_at.utcoffset() is None
+    ):
+        raise HTTPException(
+            422,
+            "Exam start time must include a timezone",
+        )
+
     if payload.release_at <= now:
-        raise HTTPException(422, "Release time must be in the future")
+        raise HTTPException(
+            422,
+            "Release time must be in the future",
+        )
 
+    if payload.exam_start_at <= now:
+        raise HTTPException(
+            422,
+            "Exam start time must be in the future",
+        )
+
+    if payload.exam_start_at <= payload.release_at:
+        raise HTTPException(
+            422,
+            "Exam start time must be after the scheduled release time",
+        )
+
+    # Validate examination centre.
     centre = db.get(CentreProfile, payload.centre_id)
-    if centre is None or centre.status != CentreStatus.APPROVED:
-        raise HTTPException(409, "Papers can only be assigned to an approved centre")
 
+    if centre is None or centre.status != CentreStatus.APPROVED:
+        raise HTTPException(
+            409,
+            "Papers can only be assigned to an approved centre",
+        )
+
+    # Validate trustees.
     trustees = db.scalars(
         select(User.id)
         .where(
@@ -171,13 +250,16 @@ def generate_paper(
         )
         .order_by(User.id)
     ).all()
+
     if len(trustees) != _TRUSTEE_COUNT:
         raise HTTPException(
             409,
             "Exactly five active trustees with MFA enabled are required",
         )
 
+    # Select questions.
     questions = _select_questions(db)
+
     content = json.dumps(
         {
             "title": "Ghost Paper",
@@ -194,19 +276,27 @@ def generate_paper(
         ensure_ascii=False,
         separators=(",", ":"),
     )
+
+    # Encrypt paper.
     encrypted_content, wrapped_dek, fingerprint = encrypt_paper(content)
+
+    # Create paper.
     paper = Paper(
         centre_id=centre.user_id,
         created_by=admin.id,
         version=1,
         status=PaperStatus.AWAITING_REVIEW,
         release_at=payload.release_at,
+        exam_start_at=payload.exam_start_at,
         encrypted_content=encrypted_content,
         wrapped_dek=wrapped_dek,
         content_sha256=fingerprint,
     )
+
     db.add(paper)
     db.flush()
+
+    # Audit paper generation.
     record_audit(
         db,
         admin.id,
@@ -218,14 +308,17 @@ def generate_paper(
             "topics": sorted({question.topic for question in questions}),
         },
     )
+
     db.commit()
     db.refresh(paper)
+
     return PaperOut(
         id=paper.id,
         centre_id=paper.centre_id,
         version=paper.version,
         status=paper.status,
         release_at=paper.release_at,
+        exam_start_at=paper.exam_start_at,
         approvals=0,
         rejections=0,
     )
@@ -236,11 +329,13 @@ def review_queue(
     _trustee: User = Depends(allow_roles(Role.TRUSTEE)),
     db: Session = Depends(get_db),
 ) -> list[PaperOut]:
+
     papers = db.scalars(
         select(Paper)
         .where(Paper.status == PaperStatus.AWAITING_REVIEW)
         .order_by(Paper.created_at)
     ).all()
+
     return paper_outputs(db, papers)
 
 
@@ -249,7 +344,9 @@ def my_released_papers(
     centre_user: User = Depends(allow_roles(Role.CENTRE)),
     db: Session = Depends(get_db),
 ) -> list[PaperOut]:
+
     now = datetime.now(timezone.utc)
+
     papers = db.scalars(
         select(Paper)
         .where(
@@ -259,6 +356,7 @@ def my_released_papers(
         )
         .order_by(Paper.release_at.desc())
     ).all()
+
     return paper_outputs(db, papers)
 
 
@@ -268,13 +366,23 @@ def get_review_content(
     _trustee: User = Depends(allow_roles(Role.TRUSTEE)),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
+
     paper = db.get(Paper, paper_id)
+
     if paper is None:
         raise HTTPException(404, "Paper not found")
+
     if paper.status != PaperStatus.AWAITING_REVIEW:
-        raise HTTPException(409, "This paper is no longer open for review")
+        raise HTTPException(
+            409,
+            "This paper is no longer open for review",
+        )
+
     return {
-        "content": decrypt_paper(paper.encrypted_content, paper.wrapped_dek),
+        "content": decrypt_paper(
+            paper.encrypted_content,
+            paper.wrapped_dek,
+        ),
     }
 
 
@@ -285,11 +393,17 @@ def vote_on_paper(
     trustee: User = Depends(allow_roles(Role.TRUSTEE)),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
+
     paper = db.get(Paper, paper_id)
+
     if paper is None:
         raise HTTPException(404, "Paper not found")
+
     if paper.status != PaperStatus.AWAITING_REVIEW:
-        raise HTTPException(409, "This paper is not open for voting")
+        raise HTTPException(
+            409,
+            "This paper is not open for voting",
+        )
 
     existing_vote = db.scalar(
         select(TrusteeApproval.id).where(
@@ -298,8 +412,12 @@ def vote_on_paper(
             TrusteeApproval.trustee_id == trustee.id,
         )
     )
+
     if existing_vote:
-        raise HTTPException(409, "You have already voted on this paper version")
+        raise HTTPException(
+            409,
+            "You have already voted on this paper version",
+        )
 
     approval = TrusteeApproval(
         paper_id=paper.id,
@@ -308,26 +426,40 @@ def vote_on_paper(
         vote=payload.vote,
         note=payload.note,
     )
+
     db.add(approval)
     db.flush()
+
     approvals, rejections = _vote_counts(db, paper)
+
     if approvals >= _APPROVAL_THRESHOLD:
         paper.status = PaperStatus.APPROVED
+
     elif rejections >= _APPROVAL_THRESHOLD:
         paper.status = PaperStatus.REVOKED
+
     record_audit(
         db,
         trustee.id,
         "paper_vote_recorded",
         "paper",
         str(paper.id),
-        {"vote": payload.vote.value, "version": paper.version},
+        {
+            "vote": payload.vote.value,
+            "version": paper.version,
+        },
     )
+
     try:
         db.commit()
+
     except IntegrityError as error:
         db.rollback()
-        raise HTTPException(409, "You have already voted on this paper version") from error
+
+        raise HTTPException(
+            409,
+            "You have already voted on this paper version",
+        ) from error
 
     return {
         "status": paper.status.value,
@@ -342,17 +474,36 @@ def release_paper(
     admin: User = Depends(allow_roles(Role.ADMIN)),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
+
     paper = db.get(Paper, paper_id)
+
     if paper is None:
         raise HTTPException(404, "Paper not found")
+
     if paper.status != PaperStatus.APPROVED:
-        raise HTTPException(409, "Paper must have three trustee approvals before release")
+        raise HTTPException(
+            409,
+            "Paper must have three trustee approvals before release",
+        )
+
     if paper.release_at > datetime.now(timezone.utc):
-        raise HTTPException(409, "The scheduled release time has not arrived")
+        raise HTTPException(
+            409,
+            "The scheduled release time has not arrived",
+        )
 
     paper.status = PaperStatus.RELEASED
-    record_audit(db, admin.id, "paper_released", "paper", str(paper.id))
+
+    record_audit(
+        db,
+        admin.id,
+        "paper_released",
+        "paper",
+        str(paper.id),
+    )
+
     db.commit()
+
     return {"status": paper.status.value}
 
 
@@ -362,15 +513,86 @@ def download_paper(
     centre_user: User = Depends(allow_roles(Role.CENTRE)),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    paper = db.get(Paper, paper_id)
-    if paper is None or paper.centre_id != centre_user.id:
-        raise HTTPException(404, "Paper not found")
-    if paper.status != PaperStatus.RELEASED:
-        raise HTTPException(409, "This paper has not been released")
-    if paper.release_at > datetime.now(timezone.utc):
-        raise HTTPException(409, "The scheduled release time has not arrived")
 
-    content = decrypt_paper(paper.encrypted_content, paper.wrapped_dek)
-    record_audit(db, centre_user.id, "paper_downloaded", "paper", str(paper.id))
+    now = datetime.now(timezone.utc)
+
+    # Only the assigned centre can access this paper.
+    paper = db.scalar(
+        select(Paper).where(
+            Paper.id == paper_id,
+            Paper.centre_id == centre_user.id,
+        )
+    )
+
+    if paper is None:
+        raise HTTPException(404, "Paper not found")
+
+    # Admin must have released the paper.
+    if paper.status != PaperStatus.RELEASED:
+        raise HTTPException(
+            409,
+            "This paper has not been released",
+        )
+
+    if paper.release_at > now:
+        raise HTTPException(
+            409,
+            "The scheduled release time has not arrived",
+        )
+
+    # Retrieve this paper's security-code record.
+    access_record = db.scalar(
+        select(PaperAccessCode).where(
+            PaperAccessCode.paper_id == paper.id,
+            PaperAccessCode.centre_id == centre_user.id,
+        )
+    )
+
+    if access_record is None:
+        raise HTTPException(
+            403,
+            "Security code verification is required",
+        )
+
+    if access_record.invalidated_at is not None:
+        raise HTTPException(
+            403,
+            "Examination access has been invalidated",
+        )
+
+    if access_record.verified_at is None:
+        raise HTTPException(
+            403,
+            "Verify your examination security code before downloading",
+        )
+
+    # Verified access must remain within the three-hour exam window.
+    if (
+        access_record.access_expires_at is None
+        or now >= access_record.access_expires_at
+    ):
+        raise HTTPException(
+            410,
+            "Examination access has expired",
+        )
+
+    # Decrypt only after all access checks pass.
+    content = decrypt_paper(
+        paper.encrypted_content,
+        paper.wrapped_dek,
+    )
+
+    record_audit(
+        db,
+        centre_user.id,
+        "paper_downloaded",
+        "paper",
+        str(paper.id),
+    )
+
     db.commit()
-    return {"content": content, "sha256": paper.content_sha256}
+
+    return {
+        "content": content,
+        "sha256": paper.content_sha256,
+    }

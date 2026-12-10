@@ -6,7 +6,7 @@ from slowapi.errors import RateLimitExceeded
 from . import models
 from .config import settings
 from .db import Base, engine
-from .api import admin, auth, papers, questions
+from .api import admin, auth, papers, questions, access_codes
 from .rate_limit import limiter
 
 app = FastAPI(title="Ghost Paper API", version="0.1.0")
@@ -18,6 +18,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(questions.router, prefix="/api")
 app.include_router(papers.router, prefix="/api")
+app.include_router(access_codes.router, prefix="/api")
 
 
 @app.middleware("http")

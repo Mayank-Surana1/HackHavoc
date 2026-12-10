@@ -34,6 +34,7 @@ class QuestionIn(BaseModel):
 class PaperGenerate(BaseModel):
     centre_id: uuid.UUID
     release_at: datetime
+    exam_start_at: datetime
 
 
 class VoteIn(BaseModel):
@@ -47,5 +48,6 @@ class PaperOut(BaseModel):
     version: int
     status: PaperStatus
     release_at: datetime
+    exam_start_at: datetime
     approvals: int
     rejections: int

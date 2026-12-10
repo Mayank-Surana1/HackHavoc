@@ -1,3 +1,4 @@
+
 from typing import Any
 from uuid import UUID
 
@@ -33,6 +34,7 @@ def paper_outputs(db: Session, papers: list[Paper]) -> list[PaperOut]:
 
     paper_ids = [paper.id for paper in papers]
     counts: dict[tuple[UUID, int], dict[Vote, int]] = {}
+
     rows = db.execute(
         select(
             TrusteeApproval.paper_id,
@@ -51,12 +53,15 @@ def paper_outputs(db: Session, papers: list[Paper]) -> list[PaperOut]:
             TrusteeApproval.vote,
         )
     )
+
     for paper_id, version, vote, count in rows:
         counts.setdefault((paper_id, version), {})[vote] = count
 
     output = []
+
     for paper in papers:
         votes = counts.get((paper.id, paper.version), {})
+
         output.append(
             PaperOut(
                 id=paper.id,
@@ -64,8 +69,10 @@ def paper_outputs(db: Session, papers: list[Paper]) -> list[PaperOut]:
                 version=paper.version,
                 status=paper.status,
                 release_at=paper.release_at,
+                exam_start_at=paper.exam_start_at,
                 approvals=votes.get(Vote.APPROVE, 0),
                 rejections=votes.get(Vote.REJECT, 0),
             )
         )
+
     return output
