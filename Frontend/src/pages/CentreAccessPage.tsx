@@ -17,11 +17,11 @@ export function CentreAccessPage({ session, onSignOut }: { session: Session; onS
         <Brand />
         <button onClick={onSignOut} className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted hover:bg-white"><LogOut size={16} /> Sign out</button>
       </header>
-      <section className="mx-auto mt-20 max-w-lg rounded-2xl border border-line bg-white p-8 text-center shadow-soft">
+      <section className="mx-auto mt-20 max-w-lg rounded-2xl border border-black border-line bg-white p-8 text-center shadow-soft">
         <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-accent"><Building2 size={22} /></div>
         <h1 className="mt-5 text-2xl font-semibold">Centre registration</h1>
         <div className="mt-3"><StatusBadge status={status} /></div>
-        <p className="mt-4 text-sm leading-6 text-muted">{message}</p>
+        <p className="mt-4 text-sm leading-6 text-black">{message}</p>
       </section>
     </main>
   )

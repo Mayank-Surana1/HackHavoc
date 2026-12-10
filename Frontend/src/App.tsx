@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity, BookOpenCheck, Building2, FileCheck2, LogOut, Users, X } from 'lucide-react'
-import { request } from './api'
+import { logoutSession, request } from './api'
 import { Brand } from './components/Brand'
 import { MfaSetupNotice } from './components/MfaSetupNotice'
 import { CentreRequestsPage } from './pages/CentreRequestsPage'
@@ -11,7 +11,7 @@ import { QuestionFormPage } from './pages/QuestionFormPage'
 import { QuestionReviewPage } from './pages/QuestionReviewPage'
 import { SignInPage } from './pages/SignInPage'
 import { TeamFormPage } from './pages/TeamFormPage'
-import type { Paper, Session } from './types'
+import type { DashboardSummary, Paper, Session } from './types'
 
 const navigation = [
   { id: 'overview', label: 'Overview', icon: Activity, roles: ['admin', 'setter', 'centre', 'trustee'] },
@@ -27,8 +27,11 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(() => readSession())
   const [activePage, setActivePage] = useState<PageId>('overview')
   const [papers, setPapers] = useState<Paper[]>([])
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null)
   const [error, setError] = useState('')
+  const [signInNotice, setSignInNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pageRefreshVersion, setPageRefreshVersion] = useState(0)
   const role = session?.role
 
   async function loadPapers() {
@@ -55,6 +58,31 @@ export default function App() {
     }
   }
 
+  async function loadDashboardSummary() {
+    if (!session || session.mfa_setup_required) {
+      setDashboardSummary(null)
+      return
+    }
+    try {
+      setDashboardSummary(await request<DashboardSummary>('/dashboard/summary', session.access_token))
+    } catch (cause) {
+      setError((cause as Error).message)
+    }
+  }
+
+  function refreshCurrentPage() {
+    setError('')
+    if (activePage === 'overview' || activePage === 'papers') {
+      void loadPapers()
+      if (activePage === 'overview') void loadDashboardSummary()
+      if (activePage === 'papers') setPageRefreshVersion(version => version + 1)
+      return
+    }
+    if (activePage === 'centres' || activePage === 'questions') {
+      setPageRefreshVersion(version => version + 1)
+    }
+  }
+
   async function postAction(path: string, payload?: unknown) {
     if (!session) return
     setBusy(true)
@@ -65,6 +93,7 @@ export default function App() {
         body: payload === undefined ? undefined : JSON.stringify(payload),
       })
       await loadPapers()
+      await loadDashboardSummary()
     } catch (cause) {
       setError((cause as Error).message)
     } finally {
@@ -100,11 +129,32 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (session) void loadPapers()
+    if (session) {
+      void loadPapers()
+    }
   }, [session])
 
+  useEffect(() => {
+    if (session && activePage === 'overview') void loadDashboardSummary()
+  }, [session, activePage])
+
+  useEffect(() => {
+    function handleExpiredSession() {
+      sessionStorage.removeItem('gp-session')
+      setSession(null)
+      setPapers([])
+      setDashboardSummary(null)
+      setActivePage('overview')
+      setSignInNotice('Your session expired. Please sign in again.')
+    }
+
+    window.addEventListener('gp:session-expired', handleExpiredSession)
+    return () => window.removeEventListener('gp:session-expired', handleExpiredSession)
+  }, [])
+
   if (!session) {
-    return <SignInPage onSignedIn={nextSession => {
+    return <SignInPage notice={signInNotice} onSignedIn={nextSession => {
+      setSignInNotice('')
       sessionStorage.setItem('gp-session', JSON.stringify(nextSession))
       setSession(nextSession)
     }} />
@@ -112,18 +162,23 @@ export default function App() {
 
   if (session.role === 'centre' && session.centre_status !== 'approved') {
     return <CentreAccessPage session={session} onSignOut={() => {
+      void logoutSession()
       sessionStorage.removeItem('gp-session')
       setSession(null)
+      setDashboardSummary(null)
     }} />
   }
 
   const visibleNavigation = navigation.filter(item => item.roles.includes(session.role))
 
   function signOut() {
+    void logoutSession()
     sessionStorage.removeItem('gp-session')
     setSession(null)
     setPapers([])
+    setDashboardSummary(null)
     setActivePage('overview')
+    setSignInNotice('')
   }
 
   return (
@@ -160,12 +215,13 @@ export default function App() {
         </nav>
 
         <main className="min-w-0 fade-up">
-          <PageHeading page={activePage} role={session.role} onRefresh={loadPapers} />
+          <PageHeading page={activePage} role={session.role} onRefresh={refreshCurrentPage} />
           {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
           {session.mfa_setup_required && <MfaSetupNotice token={session.access_token} />}
-          {!session.mfa_setup_required && activePage === 'overview' && <OverviewPage session={session} papers={papers} onOpen={() => setActivePage(session.role === 'setter' ? 'questions' : 'papers')} />}
+          {!session.mfa_setup_required && activePage === 'overview' && <OverviewPage summary={dashboardSummary} papers={papers} onOpen={() => setActivePage(session.role === 'setter' ? 'questions' : 'papers')} />}
           {!session.mfa_setup_required && activePage === 'papers' && (
             <PaperWorkflowPage
+              key={pageRefreshVersion}
               session={session}
               papers={papers}
               busy={busy}
@@ -175,10 +231,10 @@ export default function App() {
               onDownload={downloadPaper}
             />
           )}
-          {!session.mfa_setup_required && activePage === 'centres' && <CentreRequestsPage token={session.access_token} onError={setError} />}
+          {!session.mfa_setup_required && activePage === 'centres' && <CentreRequestsPage key={pageRefreshVersion} token={session.access_token} onError={setError} />}
           {!session.mfa_setup_required && activePage === 'questions' && (session.role === 'admin'
-            ? <QuestionReviewPage token={session.access_token} onError={setError} />
-            : <QuestionFormPage token={session.access_token} onError={setError} />)}
+            ? <QuestionReviewPage key={pageRefreshVersion} token={session.access_token} onError={setError} />
+            : <QuestionFormPage key={pageRefreshVersion} token={session.access_token} onError={setError} />)}
           {!session.mfa_setup_required && activePage === 'team' && <TeamFormPage token={session.access_token} onError={setError} />}
         </main>
       </div>
@@ -211,9 +267,11 @@ function PageHeading({ page, role, onRefresh }: { page: PageId; role: Session['r
         <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-[30px]">{title}</h1>
         <p className="mt-1 text-sm text-muted">{subtitle}</p>
       </div>
-      <button onClick={onRefresh} className="flex items-center gap-2 rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm font-medium text-ink hover:border-slate-300">
-        <Activity size={15} /> Refresh
-      </button>
+      {page !== 'team' && (
+        <button type="button" onClick={onRefresh} className="flex items-center gap-2 rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm font-medium text-ink hover:border-slate-300">
+          <Activity size={15} /> Refresh
+        </button>
+      )}
     </div>
   )
 }
