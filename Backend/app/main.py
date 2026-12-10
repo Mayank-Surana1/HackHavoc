@@ -6,6 +6,7 @@ from slowapi.errors import RateLimitExceeded
 from . import models
 from .config import settings
 from .db import Base, engine
+from .api import admin, auth, papers, questions, access_codes
 from .api import admin, auth, dashboard, papers, questions
 from .rate_limit import limiter
 
@@ -19,6 +20,7 @@ app.include_router(dashboard.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(questions.router, prefix="/api")
 app.include_router(papers.router, prefix="/api")
+app.include_router(access_codes.router, prefix="/api")
 
 
 @app.middleware("http")
