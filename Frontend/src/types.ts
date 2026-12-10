@@ -1,0 +1,36 @@
+export type Session = {
+  access_token: string
+  role: 'admin' | 'setter' | 'centre' | 'trustee'
+  name: string
+  mfa_setup_required: boolean
+  centre_status?: 'pending' | 'approved' | 'rejected' | null
+}
+
+export type Paper = {
+  id: string
+  centre_id: string
+  version: number
+  status: string
+  release_at: string
+  approvals: number
+  rejections: number
+  sha256?: string
+}
+
+export type Centre = {
+  id: string
+  centre_name: string
+  registration_id: string
+  email: string
+  status: string
+}
+
+export type Question = {
+  id: string
+  setter_name?: string
+  topic: string
+  difficulty: number
+  body: string
+  status: string
+  created_at: string
+}
