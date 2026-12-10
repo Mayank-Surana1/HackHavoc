@@ -17,6 +17,16 @@ export type Paper = {
   sha256?: string
 }
 
+export type DashboardCard = {
+  label: string
+  value: string | number
+  note: string
+}
+
+export type DashboardSummary = {
+  cards: DashboardCard[]
+}
+
 export type Centre = {
   id: string
   centre_name: string
@@ -31,6 +41,7 @@ export type Question = {
   topic: string
   difficulty: number
   body: string
+  options: string[]
   status: string
   created_at: string
 }

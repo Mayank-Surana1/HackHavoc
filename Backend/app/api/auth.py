@@ -1,15 +1,18 @@
 import hashlib
-from datetime import datetime, timedelta, timezone
-
+import hmac
+import secrets
 import pyotp
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from datetime import timedelta
+from uuid import uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import get_db
 from ..deps import current_user
-from ..models import CentreProfile, LoginThrottle, Role, User
+from ..models import AuditEvent, CentreProfile, CentreStatus, LoginThrottle, RefreshSession, Role, User, now_utc
 from ..rate_limit import limiter
 from ..schemas import CentreRegistration, LoginIn
 from ..security import (
@@ -20,62 +23,120 @@ from ..security import (
     hash_password,
     verify_password,
 )
-from .common import record_audit
 
-router = APIRouter(prefix="/auth", tags=["auth"])
-
-_FAILURE_WINDOW = timedelta(minutes=15)
-_LOCKOUT_TIME = timedelta(minutes=15)
-_MAX_FAILURES = 5
-
-
-def _failure_key(email: str) -> str:
-    return hashlib.sha256(email.casefold().encode("utf-8")).hexdigest()
+router = APIRouter(prefix="/auth", tags=["authentication"])
+LOGIN_WINDOW_MINUTES = 15
+LOGIN_LOCKOUT_MINUTES = 15
+MAX_FAILED_LOGINS = 5
+REFRESH_COOKIE_PATH = "/api/auth"
 
 
-def _record_failed_login(db: Session, identifier: str, now: datetime) -> None:
-    throttle = db.get(LoginThrottle, identifier)
-    if throttle is None:
-        throttle = LoginThrottle(
-            identifier_hash=identifier,
-            failed_attempts=0,
-            window_started_at=now,
-        )
-        db.add(throttle)
-    elif now - throttle.window_started_at >= _FAILURE_WINDOW:
-        throttle.failed_attempts = 0
-        throttle.window_started_at = now
-        throttle.locked_until = None
+def _login_identifier(user: User) -> str:
+    # HMAC prevents the throttle table from becoming an email-address lookup list.
+    message = f"user:{user.id}".encode("utf-8")
+    return hmac.new(settings.jwt_secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
-    throttle.failed_attempts += 1
-    if throttle.failed_attempts >= _MAX_FAILURES:
-        throttle.locked_until = now + _LOCKOUT_TIME
+
+def _get_lockout_row(db: Session, user: User) -> LoginThrottle:
+    key = _login_identifier(user)
+    db.execute(
+        insert(LoginThrottle)
+        .values(identifier_hash=key, failed_attempts=0, window_started_at=now_utc())
+        .on_conflict_do_nothing(index_elements=[LoginThrottle.identifier_hash])
+    )
+    return db.scalar(
+        select(LoginThrottle)
+        .where(LoginThrottle.identifier_hash == key)
+        .with_for_update()
+    )
+
+
+def _reset_expired_window(row: LoginThrottle, now) -> None:
+    if row.window_started_at < now - timedelta(minutes=LOGIN_WINDOW_MINUTES):
+        row.failed_attempts = 0
+        row.window_started_at = now
+        row.locked_until = None
+    elif row.locked_until and row.locked_until <= now:
+        row.failed_attempts = 0
+        row.window_started_at = now
+        row.locked_until = None
+
+
+def _record_failed_login(db: Session, user: User, row: LoginThrottle, now) -> None:
+    row.failed_attempts += 1
+    if row.failed_attempts >= MAX_FAILED_LOGINS:
+        row.locked_until = now + timedelta(minutes=LOGIN_LOCKOUT_MINUTES)
+    db.add(AuditEvent(
+        actor_id=user.id,
+        action="auth.login_failed",
+        object_type="user",
+        object_id=str(user.id),
+    ))
     db.commit()
 
 
-def _session_response(user: User, centre: CentreProfile | None) -> dict[str, object]:
-    mfa_setup_required = user.role in (Role.ADMIN, Role.TRUSTEE) and not user.mfa_enabled
-    return {
-        "access_token": create_token(str(user.id), user.role.value),
-        "token_type": "bearer",
-        "role": user.role.value,
-        "name": user.full_name,
-        "mfa_setup_required": mfa_setup_required,
-        "centre_status": centre.status.value if centre else None,
-    }
+def _hash_refresh_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _new_refresh_session(
+    user_id,
+    now,
+    family_id=None,
+    family_expires_at=None,
+) -> tuple[str, RefreshSession]:
+    family_id = family_id or uuid4()
+    family_expires_at = family_expires_at or now + timedelta(days=settings.refresh_session_days)
+    expires_at = min(now + timedelta(days=settings.refresh_token_days), family_expires_at)
+    raw_token = secrets.token_urlsafe(48)
+    session = RefreshSession(
+        user_id=user_id,
+        token_hash=_hash_refresh_token(raw_token),
+        family_id=family_id,
+        expires_at=expires_at,
+        family_expires_at=family_expires_at,
+    )
+    return raw_token, session
+
+
+def _set_refresh_cookie(response: Response, token: str, expires_at, now) -> None:
+    response.set_cookie(
+        key=settings.refresh_cookie_name,
+        value=token,
+        max_age=max(0, int((expires_at - now).total_seconds())),
+        httponly=True,
+        secure=settings.refresh_cookie_secure,
+        samesite="strict",
+        path=REFRESH_COOKIE_PATH,
+    )
+
+
+def _require_same_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    allowed = {value.strip() for value in settings.allowed_origins.split(",") if value.strip()}
+    if not origin or origin not in allowed:
+        raise HTTPException(403, "Request origin is not allowed")
 
 
 @router.post("/register-centre", status_code=201)
-def register_centre(payload: CentreRegistration, db: Session = Depends(get_db)) -> dict[str, str]:
-    email = str(payload.email).casefold()
-    existing_user = db.scalar(select(User.id).where(User.email == email))
-    existing_registration = db.scalar(
+@limiter.limit("5/hour")
+def register_centre(
+    request: Request,
+    response: Response,
+    payload: CentreRegistration,
+    db: Session = Depends(get_db),
+):
+    email = str(payload.email).strip().lower()
+    email_exists = db.scalar(select(User.id).where(func.lower(User.email) == email))
+    registration_exists = db.scalar(
         select(CentreProfile.user_id).where(
-            CentreProfile.registration_id == payload.registration_id
+            CentreProfile.registration_id == payload.registration_id.strip()
         )
     )
-    if existing_user or existing_registration:
-        raise HTTPException(409, "Email or registration reference is already registered")
+    if email_exists:
+        raise HTTPException(409, "Email is already registered")
+    if registration_exists:
+        raise HTTPException(409, "Registration ID is already in use")
 
     user = User(
         email=email,
@@ -85,104 +146,245 @@ def register_centre(payload: CentreRegistration, db: Session = Depends(get_db)) 
     )
     db.add(user)
     db.flush()
-    profile = CentreProfile(
+    db.add(CentreProfile(
         user_id=user.id,
         centre_name=payload.centre_name.strip(),
         registration_id=payload.registration_id.strip(),
-    )
-    db.add(profile)
-    record_audit(
-        db,
-        user.id,
-        "centre_registered",
-        "centre",
-        str(user.id),
-    )
-    try:
-        db.commit()
-    except IntegrityError as error:
-        db.rollback()
-        raise HTTPException(409, "Email or registration reference is already registered") from error
-    return {"status": profile.status.value}
+        status=CentreStatus.PENDING,
+    ))
+    db.add(AuditEvent(
+        actor_id=user.id,
+        action="centre.registered",
+        object_type="centre",
+        object_id=str(user.id),
+    ))
+    db.commit()
+    return {"status": CentreStatus.PENDING.value}
 
 
 @router.post("/login")
-@limiter.limit("10/minute")
+@limiter.limit("5/minute")
 def login(
     request: Request,
+    response: Response,
     payload: LoginIn,
     db: Session = Depends(get_db),
-) -> dict[str, object]:
-    now = datetime.now(timezone.utc)
-    identifier = _failure_key(str(payload.email))
-    throttle = db.get(LoginThrottle, identifier)
-    if throttle and throttle.locked_until and throttle.locked_until > now:
-        raise HTTPException(429, "Too many failed sign-in attempts; try again later")
+):
+    email = str(payload.email).strip().lower()
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
 
-    email = str(payload.email).casefold()
-    user = db.scalar(select(User).where(User.email == email))
-    password_hash = user.password_hash if user else DUMMY_PASSWORD_HASH
-    password_valid = verify_password(payload.password, password_hash)
-    authenticated = bool(user and user.is_active and password_valid)
+    if not user:
+        verify_password(payload.password, DUMMY_PASSWORD_HASH)
+        raise HTTPException(401, "Invalid email or password")
 
-    if authenticated and user and user.role in (Role.ADMIN, Role.TRUSTEE) and user.mfa_enabled:
-        if not payload.totp_code or not user.mfa_secret:
-            authenticated = False
-        else:
-            secret = decrypt_mfa_secret(user.mfa_secret)
-            authenticated = pyotp.TOTP(secret).verify(payload.totp_code, valid_window=1)
+    now = now_utc()
+    lockout = _get_lockout_row(db, user)
+    _reset_expired_window(lockout, now)
+    if lockout.locked_until and lockout.locked_until > now:
+        verify_password(payload.password, DUMMY_PASSWORD_HASH)
+        db.rollback()
+        raise HTTPException(401, "Invalid email or password")
 
-    if not authenticated or user is None:
-        _record_failed_login(db, identifier, now)
-        raise HTTPException(401, "Invalid email, password, or authenticator code")
+    # Use Argon2 for every known-account password check to reduce timing differences.
+    password_is_valid = verify_password(payload.password, user.password_hash)
+    if not user.is_active or not password_is_valid:
+        _record_failed_login(db, user, lockout, now)
+        raise HTTPException(401, "Invalid email or password")
 
-    if throttle:
-        db.delete(throttle)
-    record_audit(db, user.id, "login_succeeded", "user", str(user.id))
-    db.commit()
+    if user.mfa_enabled:
+        secret = decrypt_mfa_secret(user.mfa_secret or "")
+        if not payload.totp_code or not pyotp.TOTP(secret).verify(payload.totp_code, valid_window=1):
+            _record_failed_login(db, user, lockout, now)
+            raise HTTPException(401, "Invalid email or password")
+
+    lockout.failed_attempts = 0
+    lockout.locked_until = None
+    lockout.window_started_at = now
     centre = db.get(CentreProfile, user.id) if user.role == Role.CENTRE else None
-    return _session_response(user, centre)
+    db.add(AuditEvent(
+        actor_id=user.id,
+        action="auth.login_succeeded",
+        object_type="user",
+        object_id=str(user.id),
+        metadata_json={"role": user.role.value, "mfa_verified": user.mfa_enabled},
+    ))
+    raw_refresh_token, refresh_session = _new_refresh_session(user.id, now)
+    db.add(refresh_session)
+    db.commit()
+    _set_refresh_cookie(response, raw_refresh_token, refresh_session.expires_at, now)
+
+    return {
+        "access_token": create_token(str(user.id), user.role.value),
+        "token_type": "bearer",
+        "expires_in": settings.access_token_minutes * 60,
+        "role": user.role.value,
+        "name": user.full_name,
+        "mfa_setup_required": user.role in (Role.ADMIN, Role.TRUSTEE) and not user.mfa_enabled,
+        "centre_status": centre.status.value if centre else None,
+    }
+
+
+@router.post("/refresh")
+@limiter.limit("10/minute")
+def refresh_access_token(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    _require_same_origin(request)
+    raw_token = request.cookies.get(settings.refresh_cookie_name)
+    if not raw_token:
+        raise HTTPException(401, "Refresh session is missing")
+
+    current = db.scalar(
+        select(RefreshSession)
+        .where(RefreshSession.token_hash == _hash_refresh_token(raw_token))
+        .with_for_update()
+    )
+    if not current:
+        raise HTTPException(401, "Refresh session is invalid")
+
+    now = now_utc()
+    if current.revoked_at:
+        # Reuse of a rotated token signals possible theft; revoke its whole family.
+        db.execute(
+            update(RefreshSession)
+            .where(RefreshSession.family_id == current.family_id, RefreshSession.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        db.commit()
+        raise HTTPException(401, "Refresh session is no longer valid")
+
+    if current.expires_at <= now or current.family_expires_at <= now:
+        current.revoked_at = now
+        db.commit()
+        raise HTTPException(401, "Refresh session has expired")
+
+    user = db.get(User, current.user_id)
+    if not user or not user.is_active:
+        current.revoked_at = now
+        db.commit()
+        raise HTTPException(401, "Refresh session is no longer valid")
+
+    raw_next_token, next_session = _new_refresh_session(
+        user.id,
+        now,
+        family_id=current.family_id,
+        family_expires_at=current.family_expires_at,
+    )
+    current.revoked_at = now
+    current.replaced_by_hash = next_session.token_hash
+    db.add(next_session)
+    db.add(AuditEvent(
+        actor_id=user.id,
+        action="auth.session_refreshed",
+        object_type="user",
+        object_id=str(user.id),
+    ))
+    db.commit()
+    _set_refresh_cookie(response, raw_next_token, next_session.expires_at, now)
+
+    return {
+        "access_token": create_token(str(user.id), user.role.value),
+        "token_type": "bearer",
+        "expires_in": settings.access_token_minutes * 60,
+    }
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    _require_same_origin(request)
+    raw_token = request.cookies.get(settings.refresh_cookie_name)
+    if raw_token:
+        current = db.scalar(
+            select(RefreshSession)
+            .where(RefreshSession.token_hash == _hash_refresh_token(raw_token))
+            .with_for_update()
+        )
+        if current and not current.revoked_at:
+            current.revoked_at = now_utc()
+            db.add(AuditEvent(
+                actor_id=current.user_id,
+                action="auth.logged_out",
+                object_type="user",
+                object_id=str(current.user_id),
+            ))
+            db.commit()
+
+    response.delete_cookie(
+        key=settings.refresh_cookie_name,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=settings.refresh_cookie_secure,
+        samesite="strict",
+    )
+    return {"status": "signed_out"}
 
 
 @router.post("/mfa/enroll")
-def begin_mfa_enrollment(
+@limiter.limit("5/hour")
+def enroll_mfa(
+    request: Request,
+    response: Response,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    if user.role not in (Role.ADMIN, Role.TRUSTEE):
-        raise HTTPException(403, "MFA enrollment is only available to administrators and trustees")
+):
     if user.mfa_enabled:
-        raise HTTPException(409, "MFA is already enabled for this account")
+        raise HTTPException(409, "MFA is already enabled")
 
-    secret = pyotp.random_base32()
-    user.mfa_secret = encrypt_mfa_secret(secret)
-    record_audit(db, user.id, "mfa_enrollment_started", "user", str(user.id))
-    db.commit()
-    uri = pyotp.TOTP(secret).provisioning_uri(
-        name=user.email,
-        issuer_name="Ghost Paper",
-    )
-    return {"otpauth_uri": uri}
+    # Reuse a pending seed if enrollment is retried; replacing it would invalidate
+    # any authenticator account the user already added.
+    if user.mfa_secret:
+        secret = decrypt_mfa_secret(user.mfa_secret)
+    else:
+        secret = pyotp.random_base32()
+        user.mfa_secret = encrypt_mfa_secret(secret)
+        db.add(AuditEvent(
+            actor_id=user.id,
+            action="mfa.enrollment_started",
+            object_type="user",
+            object_id=str(user.id),
+        ))
+        db.commit()
+    return {
+        "otpauth_uri": pyotp.TOTP(secret).provisioning_uri(
+            user.email,
+            issuer_name="Ghost Paper",
+        ),
+    }
 
 
 @router.post("/mfa/confirm")
-def confirm_mfa_enrollment(
-    code: str = Query(pattern=r"^\d{6}$"),
+@limiter.limit("5/minute")
+def confirm_mfa(
+    request: Request,
+    response: Response,
+    code: str,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    if user.role not in (Role.ADMIN, Role.TRUSTEE):
-        raise HTTPException(403, "MFA enrollment is only available to administrators and trustees")
-    if user.mfa_enabled:
-        raise HTTPException(409, "MFA is already enabled for this account")
-    if not user.mfa_secret:
-        raise HTTPException(409, "Start MFA enrollment before confirming a code")
+):
+    if len(code) != 6 or not code.isdigit() or not user.mfa_secret:
+        raise HTTPException(400, "Enter a valid six-digit authenticator code")
 
     secret = decrypt_mfa_secret(user.mfa_secret)
     if not pyotp.TOTP(secret).verify(code, valid_window=1):
+        db.add(AuditEvent(
+            actor_id=user.id,
+            action="mfa.enrollment_verification_failed",
+            object_type="user",
+            object_id=str(user.id),
+        ))
+        db.commit()
         raise HTTPException(400, "Invalid authenticator code")
 
     user.mfa_enabled = True
-    record_audit(db, user.id, "mfa_enabled", "user", str(user.id))
+    db.add(AuditEvent(
+        actor_id=user.id,
+        action="mfa.enabled",
+        object_type="user",
+        object_id=str(user.id),
+    ))
     db.commit()
-    return {"status": "enabled"}
+    return {"mfa_enabled": True}
+
+

@@ -1,20 +1,20 @@
 import { Activity, ArrowUpRight, Check, ChevronDown, ClipboardList, Fingerprint, Shield } from 'lucide-react'
 import { StatusBadge } from '../components/StatusBadge'
-import type { Paper, Session } from '../types'
+import type { DashboardCard, DashboardSummary, Paper } from '../types'
 
-export function OverviewPage({ session, papers, onOpen }: { session: Session; papers: Paper[]; onOpen: () => void }) {
-  const cards = cardsForRole(session.role)
+export function OverviewPage({ summary, papers, onOpen }: { summary: DashboardSummary | null; papers: Paper[]; onOpen: () => void }) {
+  const cards = summary?.cards ?? loadingCards
 
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(([label, value, note], index) => (
+        {cards.map(({ label, value, note }, index) => (
           <article key={label} className="rounded-2xl border border-line bg-white p-5 shadow-soft">
             <div className="flex items-center justify-between text-xs font-medium text-muted">
               <span>{label}</span>
               <span className={`h-2 w-2 rounded-full ${index === 0 ? 'bg-amber-400' : 'bg-emerald-400'}`} />
             </div>
-            <p className="mt-4 text-[26px] font-semibold tracking-tight">{value}</p>
+            <p className="mt-4 text-[26px] font-semibold tracking-tight">{formatCardValue(label, value)}</p>
             <p className="mt-1 text-xs text-muted">{note}</p>
           </article>
         ))}
@@ -81,14 +81,23 @@ export function OverviewPage({ session, papers, onOpen }: { session: Session; pa
         </div>
         <ChevronDown size={16} className="ml-auto rotate-[-90deg] text-muted" />
       </div>
-      <p className="mt-3 flex items-center gap-1 text-[11px] text-muted"><Activity size={12} /> Summary figures are sample values in this starter.</p>
+      {!summary && <p className="mt-3 flex items-center gap-1 text-[11px] text-muted"><Activity size={12} /> Loading live workspace totals…</p>}
     </>
   )
 }
 
-function cardsForRole(role: Session['role']): string[][] {
-  if (role === 'admin') return [['In review', '08', '2 need your attention'], ['Trustee approvals', '3.4 / 5', 'average per paper'], ['Approved centres', '482', '18 awaiting review'], ['Released this month', '24', 'all integrity verified']]
-  if (role === 'trustee') return [['Awaiting your review', '08', '2 due today'], ['Approved by you', '16', 'this examination cycle'], ['Release checks', '03', 'time gated'], ['Active session', 'MFA on', 'TOTP verified']]
-  if (role === 'setter') return [['My questions', '32', '6 awaiting review'], ['Topics covered', '08', 'of 10 topics'], ['Review notes', '03', 'need edits'], ['Submission status', 'On track', 'next paper cycle']]
-  return [['Assigned papers', '02', 'one releases soon'], ['Next release', '14 Dec', '09:00 local time'], ['Centre status', 'Approved', 'verified account'], ['Device security', 'Verified', 'this device']]
+const loadingCards: DashboardCard[] = Array.from({ length: 4 }, (_, index) => ({
+  label: `Loading ${index + 1}`,
+  value: '—',
+  note: 'Fetching current totals',
+}))
+
+function formatCardValue(label: string, value: string | number): string {
+  if (label === 'Next release' && typeof value === 'string' && value !== '—') {
+    const date = new Date(value)
+    if (!Number.isNaN(date.getTime())) {
+      return date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    }
+  }
+  return String(value)
 }

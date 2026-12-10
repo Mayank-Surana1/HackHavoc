@@ -44,7 +44,7 @@ export function TeamFormPage({ token, onError }: { token: string; onError: (mess
         </label>
       </div>
       {message && <p className="mt-4 text-sm text-emerald-700">{message}</p>}
-      <button className="mt-6 rounded-xl bg-ink px-4 py-3 text-sm font-semibold text-white hover:bg-slate-700">Create account</button>
+      <button className="mt-6 rounded-xl border border-black border-line px-4 py-3 text-sm font-semibold text-black   hover:bg-slate-500">Create account</button>
     </form>
   )
 }
