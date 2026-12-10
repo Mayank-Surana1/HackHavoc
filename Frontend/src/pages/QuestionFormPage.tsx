@@ -7,6 +7,7 @@ import type { Question } from '../types'
 export function QuestionFormPage({ token, onError }: { token: string; onError: (message: string) => void }) {
   const [submitted, setSubmitted] = useState(false)
   const [questions, setQuestions] = useState<Question[]>([])
+  const [options, setOptions] = useState(['', '', '', ''])
 
   async function loadQuestions() {
     try {
@@ -29,9 +30,11 @@ export function QuestionFormPage({ token, onError }: { token: string; onError: (
           topic: form.get('topic'),
           difficulty: Number(form.get('difficulty')),
           body: form.get('body'),
+          options,
         }),
       })
       formElement.reset()
+      setOptions(['', '', '', ''])
       setSubmitted(true)
       await loadQuestions()
     } catch (cause) {
@@ -47,6 +50,25 @@ export function QuestionFormPage({ token, onError }: { token: string; onError: (
         <label className="mt-6 block text-sm font-medium">Question text
           <textarea name="body" minLength={10} maxLength={10000} required rows={5} placeholder="Write a clear, self-contained question…" className="mt-2 w-full resize-y rounded-xl border border-line px-4 py-3 text-sm outline-none focus:border-accent focus:ring-4 focus:ring-accent/10" />
         </label>
+        <fieldset className="mt-4 rounded-xl border border-line p-4">
+          <legend className="px-1 text-sm font-medium">Answer choices <span className="text-rose-700">(required)</span></legend>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {options.map((option, index) => (
+              <label key={index} className="text-xs font-medium text-muted">
+                Option {String.fromCharCode(65 + index)}
+                <input
+                  value={option}
+                  onChange={event => setOptions(current => current.map((value, optionIndex) => optionIndex === index ? event.target.value : value))}
+                  required
+                  maxLength={500}
+                  placeholder={`Enter choice ${String.fromCharCode(65 + index)}`}
+                  className="mt-1.5 w-full rounded-lg border border-line px-3 py-2.5 text-sm text-ink outline-none focus:border-accent"
+                />
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-muted">Enter four different choices. All four are required.</p>
+        </fieldset>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="text-sm font-medium">Topic
             <input name="topic" required maxLength={100} placeholder="e.g. Data structures" className="mt-2 w-full rounded-xl border border-line px-4 py-3 text-sm outline-none focus:border-accent" />
@@ -58,7 +80,9 @@ export function QuestionFormPage({ token, onError }: { token: string; onError: (
           </label>
         </div>
         {submitted && <p className="mt-4 text-sm text-emerald-700">Question submitted for review.</p>}
-        <button className="mt-6 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700"><Plus size={16} /> Submit question</button>
+        <button className="mt-6 inline-flex items-center gap-2 rounded-xl border border-blue-800 bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-700/25">
+          <Plus size={16} /> Submit question
+        </button>
       </form>
       <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-soft">
         <div className="border-b border-line px-5 py-4">
@@ -73,6 +97,11 @@ export function QuestionFormPage({ token, onError }: { token: string; onError: (
                 <span className="text-xs text-muted">Difficulty {question.difficulty}/5</span>
               </div>
               <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-muted">{question.body}</p>
+              {question.options?.length ? (
+                <ol className="mt-2 space-y-1 text-xs text-muted">
+                  {question.options.map((option, index) => <li key={index}>{String.fromCharCode(65 + index)}. {option}</li>)}
+                </ol>
+              ) : null}
             </div>
             <StatusBadge status={question.status} />
           </article>

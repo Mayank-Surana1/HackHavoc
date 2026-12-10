@@ -31,8 +31,8 @@ export function QuestionReviewPage({ token, onError }: { token: string; onError:
   useEffect(() => { void loadQueue() }, [token])
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-line bg-white shadow-soft">
-      <div className="flex items-center justify-between border-b border-line px-5 py-4">
+    <section className="overflow-hidden rounded-2xl border border-black border-line bg-white shadow-soft">
+      <div className="flex items-center justify-between border-b border-black border-line px-5 py-4">
         <div>
           <h2 className="text-sm font-semibold">Setter submissions</h2>
           <p className="mt-1 text-xs text-muted">Only approved questions can be used to prepare a paper.</p>
@@ -49,9 +49,14 @@ export function QuestionReviewPage({ token, onError }: { token: string; onError:
               <StatusBadge status={question.status} />
             </div>
             <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-ink">{question.body}</p>
+            {question.options?.length ? (
+              <ol className="mt-2 space-y-1 text-sm text-muted">
+                {question.options.map((option, index) => <li key={index}>{String.fromCharCode(65 + index)}. {option}</li>)}
+              </ol>
+            ) : null}
             <div className="mt-4 flex justify-end gap-2">
               <button disabled={busyId === question.id} onClick={() => decide(question.id, false)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs font-medium hover:border-rose-200 hover:text-rose-600"><X size={14} /> Reject</button>
-              <button disabled={busyId === question.id} onClick={() => decide(question.id, true)} className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-medium text-white hover:bg-slate-700"><Check size={14} /> Approve</button>
+              <button disabled={busyId === question.id} onClick={() => decide(question.id, true)} className="inline-flex items-center gap-1.5 rounded-lg border border-line border-black px-3 py-2 text-xs font-medium text-black hover:bg-slate-700 hover:text-white"><Check size={14} /> Approve</button>
             </div>
           </article>
         ))}

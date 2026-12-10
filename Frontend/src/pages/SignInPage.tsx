@@ -6,9 +6,10 @@ import type { Session } from '../types'
 
 type Props = {
   onSignedIn: (session: Session) => void
+  notice?: string
 }
 
-export function SignInPage({ onSignedIn }: Props) {
+export function SignInPage({ onSignedIn, notice }: Props) {
   const [registering, setRegistering] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -112,6 +113,7 @@ export function SignInPage({ onSignedIn }: Props) {
               <p className="text-sm font-semibold text-blue-800">Welcome back</p>
               <h2 className="mt-2 text-3xl font-semibold tracking-tight">Sign in to your workspace</h2>
               <p className="mt-2 text-sm text-slate-700">Use your assigned account to continue.</p>
+              {notice && <p className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">{notice}</p>}
               <div className="mt-8 space-y-5">
                 <Field label="Work email" name="email" type="email" autoComplete="username" placeholder="name@organization.org" required />
                 <Field label="Password" name="password" type="password" autoComplete="current-password" required />

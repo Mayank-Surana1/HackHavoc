@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from .models import PaperStatus, Vote
 
 
@@ -29,6 +29,17 @@ class QuestionIn(BaseModel):
     topic: str = Field(min_length=1, max_length=100)
     difficulty: int = Field(ge=1, le=5)
     body: str = Field(min_length=10, max_length=10000)
+    options: list[str] = Field(min_length=4, max_length=4)
+
+    @field_validator("options")
+    @classmethod
+    def validate_options(cls, options: list[str]) -> list[str]:
+        cleaned = [option.strip() for option in options]
+        if any(not option or len(option) > 500 for option in cleaned):
+            raise ValueError("Each of the four answer options must contain 1 to 500 characters")
+        if len({option.casefold() for option in cleaned}) != len(cleaned):
+            raise ValueError("Answer options must be unique")
+        return cleaned
 
 
 class PaperGenerate(BaseModel):

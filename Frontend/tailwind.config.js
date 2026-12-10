@@ -5,7 +5,7 @@ export default {
     extend: {
       fontFamily: { sans: ['Inter', 'ui-sans-serif', 'system-ui'] },
       colors: {
-        ink: '#111827',
+        ink: '#000000',
         muted: '#475569',
         line: '#cbd5e1',
         canvas: '#f8fafc',

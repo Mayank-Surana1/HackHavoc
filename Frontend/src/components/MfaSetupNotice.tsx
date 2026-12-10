@@ -10,6 +10,9 @@ export function MfaSetupNotice({ token }: Props) {
   const [provisioningUri, setProvisioningUri] = useState('')
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
+  const setupKey = provisioningUri
+    ? new URL(provisioningUri).searchParams.get('secret') ?? ''
+    : ''
 
   async function beginEnrollment() {
     try {
@@ -19,7 +22,7 @@ export function MfaSetupNotice({ token }: Props) {
         { method: 'POST' },
       )
       setProvisioningUri(result.otpauth_uri)
-      setMessage('Add this setup key to your authenticator app, then enter its current code.')
+      setMessage('In Microsoft Authenticator, choose Add account → Other account → Enter code manually. Paste the setup key below, choose Time based, then enter the current six-digit code here.')
     } catch (cause) {
       setMessage((cause as Error).message)
     }
@@ -52,8 +55,8 @@ export function MfaSetupNotice({ token }: Props) {
         </button>
       ) : (
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <code className="max-w-full break-all rounded bg-white px-2 py-1 text-xs">
-            {provisioningUri}
+          <code className="max-w-full break-all rounded bg-white px-2 py-1 text-xs font-semibold tracking-wider">
+            {setupKey || 'Setup key unavailable. Select Set up authenticator again.'}
           </code>
           <input
             value={code}

@@ -7,14 +7,16 @@ from . import models
 from .config import settings
 from .db import Base, engine
 from .api import admin, auth, papers, questions, access_codes
+from .api import admin, auth, dashboard, papers, questions
 from .rate_limit import limiter
 
 app = FastAPI(title="Ghost Paper API", version="0.1.0")
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(CORSMiddleware, allow_origins=[x.strip() for x in settings.allowed_origins.split(",")],
-                   allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+                   allow_credentials=True, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
 app.include_router(auth.router, prefix="/api")
+app.include_router(dashboard.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(questions.router, prefix="/api")
 app.include_router(papers.router, prefix="/api")
@@ -42,7 +44,3 @@ def create_dev_schema():
 @app.get("/health")
 def health():
     return {"status": "ok"}
-
-@app.get("/")
-def root():
-    return {"message": "Welcome to the Ghost Paper API. Please refer to the documentation at /docs for usage instructions."}

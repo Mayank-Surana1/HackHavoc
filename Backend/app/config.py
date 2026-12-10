@@ -25,6 +25,11 @@ class Settings(BaseSettings):
         env_file=".env",
         extra="ignore"
     )
+    refresh_token_days: int = 7
+    refresh_session_days: int = 30
+    refresh_cookie_name: str = "gp_refresh"
+    refresh_cookie_secure: bool = False
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @field_validator("jwt_secret")
     @classmethod
