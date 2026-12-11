@@ -2,7 +2,7 @@ import type { Session } from './types'
 
 // In development Vite proxies /api to FastAPI, avoiding browser CORS and
 // localhost IPv4/IPv6 mismatches. Production can override this with VITE_API_URL.
-const API = import.meta.env.VITE_API_URL || '/api'
+const API = import.meta.env.API_URL || '/api'
 let refreshInFlight: Promise<string | null> | null = null
 
 async function readJson<T>(response: Response): Promise<T> {
