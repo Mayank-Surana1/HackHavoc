@@ -29,6 +29,7 @@ export default function App() {
   const [papers, setPapers] = useState<Paper[]>([])
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null)
   const [verifiedPaperContents, setVerifiedPaperContents] = useState<Record<string, string>>({})
+  const [verifiedPaperWatermarks, setVerifiedPaperWatermarks] = useState<Record<string, { centre_name: string; watermark_code: string }>>({})
   const [error, setError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
   const [signInNotice, setSignInNotice] = useState('')
@@ -85,18 +86,21 @@ export default function App() {
     }
   }
 
-  async function postAction(path: string, payload?: unknown) {
+  async function postAction(path: string, payload?: unknown, method: 'POST' | 'DELETE' = 'POST') {
     if (!session) return
     setBusy(true)
     setError('')
     setActionNotice('')
     try {
       await request(path, session.access_token, {
-        method: 'POST',
+        method,
         body: payload === undefined ? undefined : JSON.stringify(payload),
       })
       await loadPapers()
       await loadDashboardSummary()
+      if (method === 'DELETE') {
+        setActionNotice('Paper candidate deleted. Its access grants and trustee votes were removed and the action was audited.')
+      }
     } catch (cause) {
       setError((cause as Error).message)
     } finally {
@@ -115,15 +119,24 @@ export default function App() {
         body: JSON.stringify({ code }),
       })
       step = 'Loading the verified question paper'
-      const paper = await request<{ content: string; sha256: string }>(
+      const paper = await request<{ content: string; sha256: string; centre_name: string; watermark_code: string }>(
         `/papers/${paperId}/content`,
         session.access_token,
       )
       await verifyPaperIntegrity(paper.content, paper.sha256)
       setVerifiedPaperContents(current => ({ ...current, [paperId]: paper.content }))
+      setVerifiedPaperWatermarks(current => ({
+        ...current,
+        [paperId]: { centre_name: paper.centre_name, watermark_code: paper.watermark_code },
+      }))
       const expiresIn = new Date(access.access_expires_at).getTime() - Date.now()
       window.setTimeout(() => {
         setVerifiedPaperContents(current => {
+          const next = { ...current }
+          delete next[paperId]
+          return next
+        })
+        setVerifiedPaperWatermarks(current => {
           const next = { ...current }
           delete next[paperId]
           return next
@@ -257,9 +270,11 @@ export default function App() {
               onVote={(id, vote) => postAction(`/papers/${id}/vote`, { vote })}
               onRelease={id => postAction(`/papers/${id}/release`)}
               onCreate={payload => postAction('/papers/generate', payload)}
+              onDelete={id => postAction(`/admin/papers/${id}`, undefined, 'DELETE')}
               onDownload={downloadPaper}
               onVerifyPaperAccess={verifyPaperAccess}
               verifiedPaperContents={verifiedPaperContents}
+              verifiedPaperWatermarks={verifiedPaperWatermarks}
             />
           )}
           {!session.mfa_setup_required && activePage === 'centres' && <CentreRequestsPage key={pageRefreshVersion} token={session.access_token} onError={setError} />}

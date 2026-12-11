@@ -39,6 +39,8 @@ def render_question_paper_pdf(
     *,
     paper_id: UUID,
     version: int,
+    centre_name: str,
+    watermark_code: str,
 ) -> bytes:
     # Keep ReportLab out of FastAPI's startup path; API access remains available
     # if the PDF dependency has not yet been installed in the active environment.
@@ -138,11 +140,21 @@ def render_question_paper_pdf(
 
     def draw_footer(canvas, _document):
         canvas.saveState()
+        printable_watermark = unicodedata.normalize(
+            "NFKD", f"{centre_name}  |  COPY {watermark_code}"
+        ).encode("ascii", "ignore").decode()
+        canvas.saveState()
+        canvas.setFillColor(colors.HexColor("#e2e8f0"))
+        canvas.setFont("Helvetica-Bold", 16)
+        canvas.translate(A4[0] / 2, A4[1] / 2)
+        canvas.rotate(35)
+        canvas.drawCentredString(0, 0, printable_watermark[:72])
+        canvas.restoreState()
         canvas.setStrokeColor(colors.HexColor("#cbd5e1"))
         canvas.line(20 * mm, 16 * mm, A4[0] - 20 * mm, 16 * mm)
         canvas.setFont("Helvetica", 8)
         canvas.setFillColor(colors.HexColor("#64748b"))
-        canvas.drawString(20 * mm, 11 * mm, f"CONFIDENTIAL - Paper {paper_id}")
+        canvas.drawString(20 * mm, 11 * mm, f"CONFIDENTIAL - COPY {watermark_code}")
         canvas.drawRightString(A4[0] - 20 * mm, 11 * mm, f"Page {canvas.getPageNumber()}")
         canvas.restoreState()
 

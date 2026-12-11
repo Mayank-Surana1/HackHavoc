@@ -73,6 +73,8 @@ def paper_outputs(db: Session, papers: list[Paper]) -> list[PaperOut]:
         output.append(
             PaperOut(
                 id=paper.id,
+                batch_id=paper.batch_id,
+                candidate_number=paper.candidate_number,
                 centre_id=paper.centre_id,
                 version=paper.version,
                 status=paper.status,

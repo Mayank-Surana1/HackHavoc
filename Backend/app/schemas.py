@@ -56,6 +56,8 @@ class VoteIn(BaseModel):
 
 class PaperOut(BaseModel):
     id: uuid.UUID
+    batch_id: uuid.UUID | None = None
+    candidate_number: int | None = None
     centre_id: uuid.UUID
     version: int
     status: PaperStatus

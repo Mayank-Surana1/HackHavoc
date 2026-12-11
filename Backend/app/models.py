@@ -13,8 +13,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     JSON,
+    text,
 )
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, JSON, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -145,6 +145,10 @@ class Paper(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, index=True
+    )
+    candidate_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     centre_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("centre_profiles.user_id"), index=True
     )
@@ -191,6 +195,10 @@ class PaperAccessGrant(Base):
             "centre_id",
             name="uq_paper_access_grant_centre",
         ),
+        UniqueConstraint(
+            "watermark_code",
+            name="uq_paper_access_grant_watermark_code",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -212,6 +220,8 @@ class PaperAccessGrant(Base):
     access_expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
     )
+
+    watermark_code: Mapped[str] = mapped_column(String(16), nullable=False)
 
     failed_attempts: Mapped[int] = mapped_column(
         Integer, default=0

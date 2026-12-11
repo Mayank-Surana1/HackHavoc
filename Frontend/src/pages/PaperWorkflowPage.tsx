@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type FormEvent } from 'react'
-import { ArrowDownToLine, Plus, ShieldCheck } from 'lucide-react'
+import { ArrowDownToLine, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { request } from '../api'
 import { StatusBadge } from '../components/StatusBadge'
 import type { Centre, Paper, Session } from '../types'
@@ -11,12 +11,14 @@ type Props = {
   onVote: (id: string, vote: 'approve' | 'reject') => void
   onRelease: (id: string) => void
   onCreate: (payload: unknown) => Promise<void>
+  onDelete: (id: string) => void
   onDownload: (id: string) => void
   onVerifyPaperAccess: (id: string, code: string) => Promise<void>
   verifiedPaperContents: Record<string, string>
+  verifiedPaperWatermarks: Record<string, { centre_name: string; watermark_code: string }>
 }
 
-export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, onCreate, onDownload, onVerifyPaperAccess, verifiedPaperContents }: Props) {
+export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, onCreate, onDelete, onDownload, onVerifyPaperAccess, verifiedPaperContents, verifiedPaperWatermarks }: Props) {
   const isAdmin = session.role === 'admin'
   const title = session.role === 'trustee' ? 'Review queue' : session.role === 'centre' ? 'Released to your centre' : 'All examination papers'
   const [openReview, setOpenReview] = useState<string | null>(null)
@@ -65,10 +67,12 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
             <h2 className="text-sm font-semibold">{title}</h2>
             <p className="mt-1 text-xs text-muted">
               {session.role === 'trustee'
-                ? 'Your vote applies to this exact paper version.'
+                ? 'Review both candidates. The first candidate to receive three approvals wins and closes the other candidate.'
                 : session.role === 'centre'
                   ? 'Enter the current six-digit code from your enrolled authenticator app to open a paper.'
-                  : 'Status changes are recorded in the audit trail.'}
+                  : session.role === 'admin'
+                    ? 'Two matched candidates enter one trustee review batch. The approved winner can be released to its centres.'
+                    : 'Status changes are recorded in the audit trail.'}
             </p>
           </div>
           <span className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-muted">{papers.length} records</span>
@@ -85,7 +89,10 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
                 <tr className="transition hover:bg-slate-50/60">
                   <td className="px-5 py-4">
                     <p className="text-sm font-semibold">{paper.id}</p>
-                    <p className="mt-1 text-xs text-muted">{session.role === 'centre' ? `Version ${paper.version}` : `Shared with ${paper.recipient_count ?? 1} centre${(paper.recipient_count ?? 1) === 1 ? '' : 's'} · version ${paper.version}`}</p>
+                    <p className="mt-1 text-xs text-muted">
+                      {paper.candidate_number ? `Candidate ${paper.candidate_number} of 2 · ` : ''}
+                      {session.role === 'centre' ? `Version ${paper.version}` : `Shared with ${paper.recipient_count ?? 1} centre${(paper.recipient_count ?? 1) === 1 ? '' : 's'} · version ${paper.version}`}
+                    </p>
                   </td>
                   <td className="px-5 py-4 text-sm text-muted">{new Date(paper.release_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
                   <td className="px-5 py-4">
@@ -104,8 +111,23 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
                         <button disabled={busy || openReview !== paper.id} onClick={() => onVote(paper.id, 'reject')} className="rounded-lg border border-line px-3 py-2 text-xs font-medium hover:border-rose-200 hover:text-rose-600 disabled:opacity-50">Reject</button>
                         <button disabled={busy || openReview !== paper.id} onClick={() => onVote(paper.id, 'approve')} className="rounded-lg bg-ink px-3 py-2 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-50">Approve</button>
                       </div>
-                    ) : session.role === 'admin' && paper.status === 'approved' ? (
-                      <button disabled={busy} onClick={() => onRelease(paper.id)} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">Release paper</button>
+                    ) : session.role === 'admin' && paper.status !== 'released' ? (
+                      <div className="flex justify-end gap-2">
+                        {paper.status === 'approved' && <button disabled={busy} onClick={() => onRelease(paper.id)} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50">Release paper</button>}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const candidate = paper.candidate_number ? `Candidate ${paper.candidate_number}` : 'this paper'
+                            if (window.confirm(`Delete ${candidate}? Its trustee votes and centre access grants will also be removed. Released papers cannot be deleted.`)) {
+                              onDelete(paper.id)
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50"
+                        >
+                          <Trash2 size={14} /> Delete
+                        </button>
+                      </div>
                     ) : session.role === 'centre' && paper.status === 'released' ? verifiedPaperContents[paper.id] ? (
                       <button type="button" onClick={() => setVisiblePaperId(current => current === paper.id ? null : paper.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs font-medium hover:bg-slate-50">
                         <ShieldCheck size={14} />{visiblePaperId === paper.id ? 'Hide paper' : 'View verified paper'}
@@ -136,7 +158,11 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
                 {session.role === 'centre' && visiblePaperId === paper.id && verifiedPaperContents[paper.id] && (
                   <tr><td colSpan={5} className="bg-slate-50 px-5 py-4">
                     <div className="mb-3 flex items-center justify-between gap-3">
-                      <div><h3 className="text-sm font-semibold">Verified examination paper</h3><p className="mt-1 text-xs text-muted">Access remains available until the exam access window expires.</p></div>
+                      <div>
+                        <h3 className="text-sm font-semibold">Verified examination paper</h3>
+                        <p className="mt-1 text-xs text-muted">Access remains available until the exam access window expires.</p>
+                        {verifiedPaperWatermarks[paper.id] && <p className="mt-1 text-xs font-semibold text-slate-700">Centre copy: {verifiedPaperWatermarks[paper.id].centre_name} · watermark {verifiedPaperWatermarks[paper.id].watermark_code}</p>}
+                      </div>
                       <button type="button" onClick={() => onDownload(paper.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-2 text-xs font-medium hover:bg-slate-50"><ArrowDownToLine size={14} /> Download PDF</button>
                     </div>
                     <pre className="max-h-[34rem] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-white p-4 text-xs leading-6 text-ink">{formatQuestionPaper(verifiedPaperContents[paper.id])}</pre>
@@ -178,7 +204,7 @@ function NewPaperForm({ token, busy, onCreate }: { token: string; busy: boolean;
 
   return (
     <form onSubmit={submit} className="mb-5 rounded-2xl border border-line bg-white p-5 shadow-soft">
-      <div className="flex items-center gap-2"><Plus size={16} className="text-accent" /><h2 className="text-sm font-semibold">Generate a paper from approved questions</h2></div>
+      <div className="flex items-center gap-2"><Plus size={16} className="text-accent" /><h2 className="text-sm font-semibold">Generate two matched paper candidates</h2></div>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
         <label className="text-xs font-medium text-muted">Send to
           <select name="centre_id" required defaultValue="all" className="mt-1.5 w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-ink">
@@ -194,9 +220,9 @@ function NewPaperForm({ token, busy, onCreate }: { token: string; busy: boolean;
         </label>
       </div>
       {error && <p className="mt-2 text-xs text-rose-700">{error}</p>}
-      <p className="mt-2 text-xs text-muted">Choose all approved centres to create one shared paper. It enters trustee review once; after three of five trustees approve, the admin releases it and every selected centre can access it in-app at the scheduled time using its authenticator app. The API selects 30 approved MCQs: three from each of ten topics, with at most six questions from any setter.</p>
+      <p className="mt-2 text-xs text-muted">This creates two distinct 30-question candidates with the same difficulty distribution. Trustees select a winner by voting; three approvals close the other candidate. The admin then releases the winner, and each selected centre gets a uniquely watermarked PDF after authenticator verification.</p>
       <button disabled={busy || centres.length === 0} className="mt-3 rounded-lg bg-ink px-3.5 py-2.5 text-xs font-semibold text-white disabled:opacity-60">
-        {busy ? 'Generating…' : 'Generate and send for trustee review'}
+        {busy ? 'Generating two candidates…' : 'Generate two candidates for trustee review'}
       </button>
     </form>
   )

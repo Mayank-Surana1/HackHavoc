@@ -26,6 +26,8 @@ class PdfServiceTests(unittest.TestCase):
             content,
             paper_id=paper_id,
             version=2,
+            centre_name="North Examination Centre",
+            watermark_code="ABCD234567",
         )
 
         self.assertTrue(pdf.startswith(b"%PDF-"))
@@ -38,6 +40,8 @@ class PdfServiceTests(unittest.TestCase):
                 json.dumps({"title": "Empty"}),
                 paper_id=uuid4(),
                 version=1,
+                centre_name="Test Centre",
+                watermark_code="WXYZ234567",
             )
 
 

@@ -8,6 +8,8 @@ export type Session = {
 
 export type Paper = {
   id: string
+  batch_id?: string | null
+  candidate_number?: number | null
   centre_id: string
   version: number
   status: string
