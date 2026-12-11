@@ -106,7 +106,7 @@ def _set_refresh_cookie(response: Response, token: str, expires_at, now) -> None
         max_age=max(0, int((expires_at - now).total_seconds())),
         httponly=True,
         secure=settings.refresh_cookie_secure,
-        samesite="strict",
+        samesite=settings.refresh_cookie_samesite,
         path=REFRESH_COOKIE_PATH,
     )
 
