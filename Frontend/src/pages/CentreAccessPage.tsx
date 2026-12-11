@@ -6,7 +6,7 @@ import type { Session } from '../types'
 export function CentreAccessPage({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
   const status = session.centre_status ?? 'pending'
   const message = status === 'approved'
-    ? 'Your centre is approved. Sign in again to open the centre paper portal.'
+    ? 'Your centre is approved. Sign in again and set up an authenticator app to open the paper portal.'
     : status === 'rejected'
       ? 'The administrator could not approve this registration. Contact your examination administrator for next steps.'
       : 'Your registration is in the administrator review queue. Paper access will open after approval.'

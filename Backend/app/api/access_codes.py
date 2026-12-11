@@ -1,166 +1,121 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+import pyotp
+from cryptography.exceptions import InvalidTag
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import allow_roles
-from ..models import Paper, PaperAccessCode, Role, User
-from ..services.access_code_service import verify_access_code
-from .common import record_audit
+from ..models import AuditEvent, Paper, PaperAccessGrant, PaperStatus, Role, User
+from ..rate_limit import limiter
+from ..security import decrypt_mfa_secret
 
-router = APIRouter(prefix="/access-codes", tags=["access-codes"])
+router = APIRouter(prefix="/access-codes", tags=["paper access"])
 
 
-class AccessCodeVerifyIn(BaseModel):
-    code: str = Field(pattern=r"^\d{8}$")
+class AuthenticatorCodeIn(BaseModel):
+    code: str = Field(pattern=r"^\d{6}$")
 
 
 @router.post("/{paper_id}/verify")
+@limiter.limit("5/minute")
 def verify_paper_access_code(
+    request: Request,
+    response: Response,
     paper_id: UUID,
-    payload: AccessCodeVerifyIn,
+    payload: AuthenticatorCodeIn,
     centre_user: User = Depends(allow_roles(Role.CENTRE)),
     db: Session = Depends(get_db),
-) -> dict:
-
+) -> dict[str, str | bool]:
     now = datetime.now(timezone.utc)
 
-    # Confirm that this paper belongs to the logged-in centre.
     paper = db.scalar(
-        select(Paper).where(
+        select(Paper)
+        .join(PaperAccessGrant, PaperAccessGrant.paper_id == Paper.id)
+        .where(
             Paper.id == paper_id,
-            Paper.centre_id == centre_user.id,
+            PaperAccessGrant.centre_id == centre_user.id,
         )
     )
-
     if paper is None:
         raise HTTPException(404, "Paper not found")
 
-    # Lock the access-code record to prevent concurrent attempts
-    # from bypassing the three-attempt limit.
-    access_record = db.scalar(
-        select(PaperAccessCode)
+    if paper.status != PaperStatus.RELEASED or paper.release_at > now:
+        raise HTTPException(409, "This paper is not available for access yet")
+
+    grant = db.scalar(
+        select(PaperAccessGrant)
         .where(
-            PaperAccessCode.paper_id == paper.id,
-            PaperAccessCode.centre_id == centre_user.id,
+            PaperAccessGrant.paper_id == paper.id,
+            PaperAccessGrant.centre_id == centre_user.id,
         )
         .with_for_update()
     )
+    if grant is None:
+        raise HTTPException(409, "Paper access has not been configured")
 
-    if access_record is None:
+    if grant.invalidated_at is not None:
+        raise HTTPException(410, "Paper access is locked after failed attempts")
+
+    if now >= grant.access_expires_at:
+        raise HTTPException(410, "The examination access window has ended")
+
+    if not centre_user.mfa_enabled or not centre_user.mfa_secret:
+        raise HTTPException(403, "Set up an authenticator app before opening papers")
+
+    try:
+        secret = decrypt_mfa_secret(centre_user.mfa_secret)
+    except InvalidTag as error:
         raise HTTPException(
-            409,
-            "Security code has not been issued for this examination",
-        )
-
-    if access_record.invalidated_at is not None:
-        raise HTTPException(410, "This security code has been invalidated")
-
-    if access_record.email_status != "sent" or access_record.sent_at is None:
-        raise HTTPException(409, "Security code email has not been delivered")
-
-    # If already verified, retain authorization until exam end.
-    if access_record.verified_at is not None:
-        if (
-            access_record.access_expires_at is not None
-            and now < access_record.access_expires_at
-        ):
-            return {
-                "verified": True,
-                "message": "Examination access is already verified",
-                "access_expires_at": access_record.access_expires_at.isoformat(),
-            }
-
-        raise HTTPException(410, "Examination access has expired")
-
-    if access_record.failed_attempts >= access_record.max_attempts:
-        raise HTTPException(
-            429,
-            "Maximum security-code attempts exceeded",
-        )
-
-    # The code is usable only during its 10-minute validity window.
-    if (
-        access_record.expires_at is None
-        or now < access_record.valid_from
-        or now >= access_record.expires_at
-    ):
-        raise HTTPException(410, "Security code has expired or is not yet valid")
-
-    if access_record.access_expires_at is None:
-        raise HTTPException(
-            409,
-            "Examination access expiry has not been configured",
-        )
-
-    if now >= access_record.access_expires_at:
-        raise HTTPException(410, "Examination access window has ended")
-
-    correct_code = verify_access_code(
-        submitted_code=payload.code,
-        stored_hash=access_record.code_hash,
-        paper_id=str(paper.id),
-        centre_id=str(centre_user.id),
-    )
-
-    if not correct_code:
-        access_record.failed_attempts += 1
-
-        attempts_remaining = max(
-            0,
-            access_record.max_attempts - access_record.failed_attempts,
-        )
-
+            500,
+            "The authenticator secret cannot be decrypted. APP_ENCRYPTION_KEY must match the key used when the centre enrolled MFA.",
+        ) from error
+    valid_code = pyotp.TOTP(secret).verify(payload.code, valid_window=1)
+    if not valid_code:
+        grant.failed_attempts += 1
+        attempts_remaining = max(0, grant.max_attempts - grant.failed_attempts)
         if attempts_remaining == 0:
-            access_record.invalidated_at = now
+            grant.invalidated_at = now
 
-        record_audit(
-            db,
-            centre_user.id,
-            "paper_access_code_failed",
-            "paper",
-            str(paper.id),
-            {
-                "failed_attempts": access_record.failed_attempts,
-                "attempts_remaining": attempts_remaining,
-            },
+        db.add(
+            AuditEvent(
+                actor_id=centre_user.id,
+                action="paper_totp_access_failed",
+                object_type="paper",
+                object_id=str(paper.id),
+                metadata_json={
+                    "failed_attempts": grant.failed_attempts,
+                    "attempts_remaining": attempts_remaining,
+                },
+            )
         )
-
         db.commit()
 
         if attempts_remaining == 0:
-            raise HTTPException(
-                429,
-                "Maximum attempts reached. Security code invalidated.",
-            )
-
+            raise HTTPException(429, "Maximum attempts reached. Paper access is locked.")
         raise HTTPException(
             401,
-            f"Incorrect security code. {attempts_remaining} attempt(s) remaining.",
+            f"Invalid authenticator code. {attempts_remaining} attempt(s) remaining.",
         )
 
-    # Correct code: authorize the centre until the examination ends.
-    access_record.verified_at = now
-
-    record_audit(
-        db,
-        centre_user.id,
-        "paper_access_code_verified",
-        "paper",
-        str(paper.id),
-        {
-            "access_expires_at": access_record.access_expires_at.isoformat(),
-        },
+    grant.verified_at = now
+    db.add(
+        AuditEvent(
+            actor_id=centre_user.id,
+            action="paper_totp_access_verified",
+            object_type="paper",
+            object_id=str(paper.id),
+            metadata_json={"access_expires_at": grant.access_expires_at.isoformat()},
+        )
     )
-
     db.commit()
 
     return {
         "verified": True,
-        "message": "Security code verified successfully",
-        "access_expires_at": access_record.access_expires_at.isoformat(),
+        "message": "Authenticator code verified successfully",
+        "access_expires_at": grant.access_expires_at.isoformat(),
     }

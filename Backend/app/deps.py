@@ -25,7 +25,7 @@ def allow_roles(*roles: Role):
     def dependency(user: User = Depends(current_user)) -> User:
         if user.role not in roles:
             raise HTTPException(403, "Your role cannot perform this action")
-        if user.role in (Role.ADMIN, Role.TRUSTEE) and not user.mfa_enabled:
+        if user.role in (Role.ADMIN, Role.TRUSTEE, Role.CENTRE) and not user.mfa_enabled:
             raise HTTPException(403, "MFA setup is required for this role")
         return user
     return dependency

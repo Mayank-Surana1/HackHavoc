@@ -4,9 +4,10 @@ import { request } from '../api'
 
 type Props = {
   token: string
+  role: 'admin' | 'setter' | 'centre' | 'trustee'
 }
 
-export function MfaSetupNotice({ token }: Props) {
+export function MfaSetupNotice({ token, role }: Props) {
   const [provisioningUri, setProvisioningUri] = useState('')
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
@@ -40,10 +41,12 @@ export function MfaSetupNotice({ token }: Props) {
   return (
     <section className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-4">
       <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
-        <KeyRound size={16} /> Secure your privileged account with MFA
+        <KeyRound size={16} /> {role === 'centre' ? 'Set up centre authenticator access' : 'Secure your privileged account with MFA'}
       </div>
       <p className="mt-1 text-xs text-amber-800">
-        Enroll an authenticator app before using administrator or trustee controls.
+        {role === 'centre'
+          ? 'Use Microsoft Authenticator or another TOTP app. The current six-digit code will be required when you sign in and open a released paper.'
+          : 'Enroll an authenticator app before using administrator or trustee controls.'}
       </p>
 
       {!provisioningUri ? (

@@ -219,7 +219,7 @@ def login(
         "expires_in": settings.access_token_minutes * 60,
         "role": user.role.value,
         "name": user.full_name,
-        "mfa_setup_required": user.role in (Role.ADMIN, Role.TRUSTEE) and not user.mfa_enabled,
+        "mfa_setup_required": user.role in (Role.ADMIN, Role.TRUSTEE, Role.CENTRE) and not user.mfa_enabled,
         "centre_status": centre.status.value if centre else None,
     }
 

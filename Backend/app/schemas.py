@@ -43,7 +43,8 @@ class QuestionIn(BaseModel):
 
 
 class PaperGenerate(BaseModel):
-    centre_id: uuid.UUID
+    # Omit centre_id to distribute this paper to every approved centre.
+    centre_id: uuid.UUID | None = None
     release_at: datetime
     exam_start_at: datetime
 
@@ -59,6 +60,7 @@ class PaperOut(BaseModel):
     version: int
     status: PaperStatus
     release_at: datetime
-    exam_start_at: datetime
+    exam_start_at: datetime | None
     approvals: int
     rejections: int
+    recipient_count: int = 1

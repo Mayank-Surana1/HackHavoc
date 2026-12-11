@@ -86,7 +86,7 @@ export function SignInPage({ onSignedIn, notice }: Props) {
               {registered ? (
                 <>
                   <h2 className="text-2xl font-semibold">Request received</h2>
-                  <p className="mt-2 text-sm leading-6 text-muted">An administrator will review the centre details. Paper access remains locked until approval.</p>
+                  <p className="mt-2 text-sm leading-6 text-muted">An administrator will review the centre details. After approval, sign in to set up an authenticator app before opening examination papers.</p>
                   <button onClick={() => { setRegistering(false); setRegistered(false) }} className="mt-6 rounded-xl bg-ink px-4 py-3 text-sm font-semibold text-white">Back to sign in</button>
                 </>
               ) : (
@@ -96,7 +96,7 @@ export function SignInPage({ onSignedIn, notice }: Props) {
                   <p className="mt-2 text-sm text-slate-700">Your account will be pending until an administrator reviews it.</p>
                   <div className="mt-7 space-y-4">
                     <Field label="Centre name" name="centre" required />
-                    <Field label="Registration reference" name="reference" required />
+                    <Field label="Registration reference" name="reference" />
                     <Field label="Contact name" name="name" required />
                     <Field label="Work email" name="email" type="email" required />
                     <Field label="Password (12+ characters)" name="password" type="password" minLength={12} required />
@@ -117,7 +117,7 @@ export function SignInPage({ onSignedIn, notice }: Props) {
               <div className="mt-8 space-y-5">
                 <Field label="Work email" name="email" type="email" autoComplete="username" placeholder="name@organization.org" required />
                 <Field label="Password" name="password" type="password" autoComplete="current-password" required />
-                <Field label="Authenticator code · if enabled" name="totp" inputMode="numeric" maxLength={6} placeholder="6-digit code" />
+                <Field label="Authenticator code" name="totp" inputMode="numeric" maxLength={6} placeholder="6-digit code" />
               </div>
               {error && <ErrorMessage>{error}</ErrorMessage>}
               <button disabled={busy} className="mt-7 w-full rounded-xl border border-blue-800 bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-soft hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-700/20 disabled:cursor-not-allowed disabled:opacity-60">

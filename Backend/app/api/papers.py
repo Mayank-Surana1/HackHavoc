@@ -2,10 +2,11 @@
 import json
 import random
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
+from cryptography.exceptions import InvalidTag
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -16,7 +17,7 @@ from ..models import (
     CentreProfile,
     CentreStatus,
     Paper,
-    PaperAccessCode,
+    PaperAccessGrant,
     PaperStatus,
     Question,
     Role,
@@ -26,6 +27,7 @@ from ..models import (
 )
 from ..schemas import PaperGenerate, PaperOut, VoteIn
 from ..security import decrypt_paper, encrypt_paper
+from ..services.pdf_service import render_question_paper_pdf
 from .common import paper_outputs, record_audit
 
 
@@ -33,7 +35,7 @@ router = APIRouter(prefix="/papers", tags=["papers"])
 
 _APPROVAL_THRESHOLD = 3
 _TRUSTEE_COUNT = 5
-_QUESTIONS_PER_TOPIC = 9
+_QUESTIONS_PER_TOPIC = 3
 _TOPIC_COUNT = 10
 _MAX_QUESTIONS_PER_SETTER = 6
 _EXAM_DURATION_HOURS = 3
@@ -67,7 +69,7 @@ def _select_questions(db: Session) -> list[Question]:
     if len(topics) < _TOPIC_COUNT:
         raise HTTPException(
             409,
-            "At least nine approved questions in each of ten topics are required",
+            "At least three approved questions in each of ten topics are required",
         )
 
     setters = sorted(
@@ -131,7 +133,7 @@ def _select_questions(db: Session) -> list[Question]:
         if sink not in parent:
             break
 
-        increment = 90
+        increment = _TOPIC_COUNT * _QUESTIONS_PER_TOPIC
         node = sink
 
         while parent[node] is not None:
@@ -154,7 +156,7 @@ def _select_questions(db: Session) -> list[Question]:
     if flow != required:
         raise HTTPException(
             409,
-            "Approved questions cannot satisfy the ten-topic and six-per-setter limits",
+            "Approved questions cannot satisfy the three-per-topic and six-per-setter limits",
         )
 
     selected: list[Question] = []
@@ -231,14 +233,19 @@ def generate_paper(
             "Exam start time must be after the scheduled release time",
         )
 
-    # Validate examination centre.
-    centre = db.get(CentreProfile, payload.centre_id)
+    # A missing centre_id means one shared paper for every approved centre.
+    if payload.centre_id is None:
+        centres = db.scalars(
+            select(CentreProfile)
+            .where(CentreProfile.status == CentreStatus.APPROVED)
+            .order_by(CentreProfile.centre_name)
+        ).all()
+    else:
+        centre = db.get(CentreProfile, payload.centre_id)
+        centres = [centre] if centre and centre.status == CentreStatus.APPROVED else []
 
-    if centre is None or centre.status != CentreStatus.APPROVED:
-        raise HTTPException(
-            409,
-            "Papers can only be assigned to an approved centre",
-        )
+    if not centres:
+        raise HTTPException(409, "At least one approved centre is required")
 
     # Validate trustees.
     trustees = db.scalars(
@@ -269,6 +276,7 @@ def generate_paper(
                     "topic": question.topic,
                     "difficulty": question.difficulty,
                     "body": question.body,
+                    "options": question.options,
                 }
                 for question in questions
             ],
@@ -282,7 +290,9 @@ def generate_paper(
 
     # Create paper.
     paper = Paper(
-        centre_id=centre.user_id,
+        # Keep the existing primary-centre column populated for compatibility.
+        # Centre access is determined by paper_access_grants below.
+        centre_id=centres[0].user_id,
         created_by=admin.id,
         version=1,
         status=PaperStatus.AWAITING_REVIEW,
@@ -296,6 +306,20 @@ def generate_paper(
     db.add(paper)
     db.flush()
 
+    db.add_all(
+        [
+            PaperAccessGrant(
+                paper_id=paper.id,
+                centre_id=centre.user_id,
+                access_expires_at=payload.exam_start_at
+                + timedelta(hours=_EXAM_DURATION_HOURS),
+                failed_attempts=0,
+                max_attempts=3,
+            )
+            for centre in centres
+        ]
+    )
+
     # Audit paper generation.
     record_audit(
         db,
@@ -306,6 +330,7 @@ def generate_paper(
         {
             "question_count": len(questions),
             "topics": sorted({question.topic for question in questions}),
+            "recipient_count": len(centres),
         },
     )
 
@@ -321,6 +346,7 @@ def generate_paper(
         exam_start_at=paper.exam_start_at,
         approvals=0,
         rejections=0,
+        recipient_count=len(centres),
     )
 
 
@@ -349,8 +375,9 @@ def my_released_papers(
 
     papers = db.scalars(
         select(Paper)
+        .join(PaperAccessGrant, PaperAccessGrant.paper_id == Paper.id)
         .where(
-            Paper.centre_id == centre_user.id,
+            PaperAccessGrant.centre_id == centre_user.id,
             Paper.status == PaperStatus.RELEASED,
             Paper.release_at <= now,
         )
@@ -507,20 +534,21 @@ def release_paper(
     return {"status": paper.status.value}
 
 
-@router.get("/{paper_id}/download")
-def download_paper(
+def _get_authorized_centre_paper(
     paper_id: UUID,
-    centre_user: User = Depends(allow_roles(Role.CENTRE)),
-    db: Session = Depends(get_db),
-) -> dict[str, str]:
+    centre_user: User,
+    db: Session,
+) -> tuple[Paper, str]:
 
     now = datetime.now(timezone.utc)
 
-    # Only the assigned centre can access this paper.
+    # A centre may access the shared paper only when it has an explicit grant.
     paper = db.scalar(
-        select(Paper).where(
+        select(Paper)
+        .join(PaperAccessGrant, PaperAccessGrant.paper_id == Paper.id)
+        .where(
             Paper.id == paper_id,
-            Paper.centre_id == centre_user.id,
+            PaperAccessGrant.centre_id == centre_user.id,
         )
     )
 
@@ -540,52 +568,63 @@ def download_paper(
             "The scheduled release time has not arrived",
         )
 
-    # Retrieve this paper's security-code record.
-    access_record = db.scalar(
-        select(PaperAccessCode).where(
-            PaperAccessCode.paper_id == paper.id,
-            PaperAccessCode.centre_id == centre_user.id,
+    # Retrieve this paper's authenticator access grant.
+    access_grant = db.scalar(
+        select(PaperAccessGrant).where(
+            PaperAccessGrant.paper_id == paper.id,
+            PaperAccessGrant.centre_id == centre_user.id,
         )
     )
 
-    if access_record is None:
+    if access_grant is None:
         raise HTTPException(
             403,
-            "Security code verification is required",
+            "Authenticator verification is required",
         )
 
-    if access_record.invalidated_at is not None:
+    if access_grant.invalidated_at is not None:
         raise HTTPException(
             403,
-            "Examination access has been invalidated",
+            "Examination access has been locked",
         )
 
-    if access_record.verified_at is None:
+    if access_grant.verified_at is None:
         raise HTTPException(
             403,
-            "Verify your examination security code before downloading",
+            "Verify your authenticator code before opening this paper",
         )
 
     # Verified access must remain within the three-hour exam window.
-    if (
-        access_record.access_expires_at is None
-        or now >= access_record.access_expires_at
-    ):
+    if now >= access_grant.access_expires_at:
         raise HTTPException(
             410,
             "Examination access has expired",
         )
 
     # Decrypt only after all access checks pass.
-    content = decrypt_paper(
-        paper.encrypted_content,
-        paper.wrapped_dek,
-    )
+    try:
+        content = decrypt_paper(paper.encrypted_content, paper.wrapped_dek)
+    except InvalidTag as error:
+        raise HTTPException(
+            500,
+            "This paper cannot be decrypted. APP_ENCRYPTION_KEY must match the key used when this paper was generated.",
+        ) from error
+
+    return paper, content
+
+
+@router.get("/{paper_id}/content")
+def get_paper_content(
+    paper_id: UUID,
+    centre_user: User = Depends(allow_roles(Role.CENTRE)),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    paper, content = _get_authorized_centre_paper(paper_id, centre_user, db)
 
     record_audit(
         db,
         centre_user.id,
-        "paper_downloaded",
+        "paper_viewed",
         "paper",
         str(paper.id),
     )
@@ -596,3 +635,48 @@ def download_paper(
         "content": content,
         "sha256": paper.content_sha256,
     }
+
+
+@router.get("/{paper_id}/download")
+def download_paper_pdf(
+    paper_id: UUID,
+    centre_user: User = Depends(allow_roles(Role.CENTRE)),
+    db: Session = Depends(get_db),
+) -> Response:
+    paper, content = _get_authorized_centre_paper(paper_id, centre_user, db)
+    try:
+        pdf_content = render_question_paper_pdf(
+            content,
+            paper_id=paper.id,
+            version=paper.version,
+        )
+    except ImportError as error:
+        raise HTTPException(
+            503,
+            "PDF support is not installed. Run 'python -m pip install -r requirement.txt' in Backend and restart the API.",
+        ) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(
+            500,
+            "The stored paper could not be converted to PDF",
+        ) from error
+
+    record_audit(
+        db,
+        centre_user.id,
+        "paper_pdf_downloaded",
+        "paper",
+        str(paper.id),
+        {"version": paper.version, "sha256": paper.content_sha256},
+    )
+    db.commit()
+
+    return Response(
+        content=pdf_content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="question-paper-{paper.id}.pdf"',
+            "Cache-Control": "no-store",
+            "X-Paper-SHA256": paper.content_sha256,
+        },
+    )

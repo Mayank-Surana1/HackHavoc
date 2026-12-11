@@ -11,6 +11,7 @@ from ..models import (
     CentreProfile,
     CentreStatus,
     Paper,
+    PaperAccessGrant,
     PaperStatus,
     Question,
     Role,
@@ -85,10 +86,25 @@ def dashboard_summary(
     else:
         profile = db.get(CentreProfile, user.id)
         if profile and profile.status == CentreStatus.APPROVED:
-            released = count_rows(db, Paper, Paper.centre_id == user.id, Paper.status == PaperStatus.RELEASED)
+            centre_paper_ids = select(PaperAccessGrant.paper_id).where(
+                PaperAccessGrant.centre_id == user.id
+            )
+            released = int(
+                db.scalar(
+                    select(func.count()).select_from(Paper).where(
+                        Paper.id.in_(centre_paper_ids),
+                        Paper.status == PaperStatus.RELEASED,
+                    )
+                )
+                or 0
+            )
             scheduled = db.scalars(
                 select(Paper.release_at)
-                .where(Paper.centre_id == user.id, Paper.status == PaperStatus.APPROVED)
+                .join(PaperAccessGrant, PaperAccessGrant.paper_id == Paper.id)
+                .where(
+                    PaperAccessGrant.centre_id == user.id,
+                    Paper.status == PaperStatus.APPROVED,
+                )
                 .order_by(Paper.release_at.asc())
             ).all()
             next_release = scheduled[0].isoformat() if scheduled else "—"

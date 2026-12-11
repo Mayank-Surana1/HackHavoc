@@ -12,8 +12,10 @@ export type Paper = {
   version: number
   status: string
   release_at: string
+  exam_start_at?: string | null
   approvals: number
   rejections: number
+  recipient_count?: number
   sha256?: string
 }
 

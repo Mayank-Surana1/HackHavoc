@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity, BookOpenCheck, Building2, FileCheck2, LogOut, Users, X } from 'lucide-react'
-import { logoutSession, request } from './api'
+import { logoutSession, request, requestBlob } from './api'
 import { Brand } from './components/Brand'
 import { MfaSetupNotice } from './components/MfaSetupNotice'
 import { CentreRequestsPage } from './pages/CentreRequestsPage'
@@ -28,7 +28,9 @@ export default function App() {
   const [activePage, setActivePage] = useState<PageId>('overview')
   const [papers, setPapers] = useState<Paper[]>([])
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null)
+  const [verifiedPaperContents, setVerifiedPaperContents] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
+  const [actionNotice, setActionNotice] = useState('')
   const [signInNotice, setSignInNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [pageRefreshVersion, setPageRefreshVersion] = useState(0)
@@ -39,7 +41,7 @@ export default function App() {
       setPapers([])
       return
     }
-    if (session.mfa_setup_required && (role === 'admin' || role === 'trustee')) {
+    if (session.mfa_setup_required) {
       setPapers([])
       return
     }
@@ -87,6 +89,7 @@ export default function App() {
     if (!session) return
     setBusy(true)
     setError('')
+    setActionNotice('')
     try {
       await request(path, session.access_token, {
         method: 'POST',
@@ -101,28 +104,49 @@ export default function App() {
     }
   }
 
+  async function verifyPaperAccess(paperId: string, code: string) {
+    if (!session) return
+    setError('')
+    setActionNotice('')
+    let step = 'Authenticator code verification'
+    try {
+      const access = await request<{ access_expires_at: string }>(`/access-codes/${paperId}/verify`, session.access_token, {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      })
+      step = 'Loading the verified question paper'
+      const paper = await request<{ content: string; sha256: string }>(
+        `/papers/${paperId}/content`,
+        session.access_token,
+      )
+      await verifyPaperIntegrity(paper.content, paper.sha256)
+      setVerifiedPaperContents(current => ({ ...current, [paperId]: paper.content }))
+      const expiresIn = new Date(access.access_expires_at).getTime() - Date.now()
+      window.setTimeout(() => {
+        setVerifiedPaperContents(current => {
+          const next = { ...current }
+          delete next[paperId]
+          return next
+        })
+      }, Math.max(0, expiresIn))
+      setActionNotice('Authenticator verified. The paper is available below.')
+    } catch (cause) {
+      const message = (cause as Error).message
+      setError(`${step} failed. ${message}`)
+      throw cause
+    }
+  }
+
   async function downloadPaper(paperId: string) {
     if (!session) return
     try {
-      const file = await request<{ content: string; sha256: string }>(
-        `/papers/${paperId}/download`,
-        session.access_token,
-      )
-      const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.content))
-      const digest = [...new Uint8Array(hashBuffer)]
-        .map(byte => byte.toString(16).padStart(2, '0'))
-        .join('')
-
-      if (digest !== file.sha256) {
-        throw new Error('Integrity check failed. Do not use this paper; contact the administrator.')
-      }
-
-      const url = URL.createObjectURL(new Blob([file.content], { type: 'text/plain;charset=utf-8' }))
+      const pdf = await requestBlob(`/papers/${paperId}/download`, session.access_token)
+      const url = URL.createObjectURL(pdf)
       const link = document.createElement('a')
       link.href = url
-      link.download = `question-paper-${paperId}.txt`
+      link.download = `question-paper-${paperId}.pdf`
       link.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (cause) {
       setError((cause as Error).message)
     }
@@ -144,6 +168,7 @@ export default function App() {
       setSession(null)
       setPapers([])
       setDashboardSummary(null)
+      setVerifiedPaperContents({})
       setActivePage('overview')
       setSignInNotice('Your session expired. Please sign in again.')
     }
@@ -157,6 +182,7 @@ export default function App() {
       setSignInNotice('')
       sessionStorage.setItem('gp-session', JSON.stringify(nextSession))
       setSession(nextSession)
+      setVerifiedPaperContents({})
     }} />
   }
 
@@ -166,6 +192,7 @@ export default function App() {
       sessionStorage.removeItem('gp-session')
       setSession(null)
       setDashboardSummary(null)
+      setVerifiedPaperContents({})
     }} />
   }
 
@@ -177,6 +204,7 @@ export default function App() {
     setSession(null)
     setPapers([])
     setDashboardSummary(null)
+    setVerifiedPaperContents({})
     setActivePage('overview')
     setSignInNotice('')
   }
@@ -217,7 +245,8 @@ export default function App() {
         <main className="min-w-0 fade-up">
           <PageHeading page={activePage} role={session.role} onRefresh={refreshCurrentPage} />
           {error && <ErrorBanner message={error} onDismiss={() => setError('')} />}
-          {session.mfa_setup_required && <MfaSetupNotice token={session.access_token} />}
+          {actionNotice && <div role="status" className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">{actionNotice}</div>}
+          {session.mfa_setup_required && <MfaSetupNotice token={session.access_token} role={session.role} />}
           {!session.mfa_setup_required && activePage === 'overview' && <OverviewPage summary={dashboardSummary} papers={papers} onOpen={() => setActivePage(session.role === 'setter' ? 'questions' : 'papers')} />}
           {!session.mfa_setup_required && activePage === 'papers' && (
             <PaperWorkflowPage
@@ -229,6 +258,8 @@ export default function App() {
               onRelease={id => postAction(`/papers/${id}/release`)}
               onCreate={payload => postAction('/papers/generate', payload)}
               onDownload={downloadPaper}
+              onVerifyPaperAccess={verifyPaperAccess}
+              verifiedPaperContents={verifiedPaperContents}
             />
           )}
           {!session.mfa_setup_required && activePage === 'centres' && <CentreRequestsPage key={pageRefreshVersion} token={session.access_token} onError={setError} />}
@@ -240,6 +271,16 @@ export default function App() {
       </div>
     </div>
   )
+}
+
+async function verifyPaperIntegrity(content: string, expectedHash: string) {
+  const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  const digest = [...new Uint8Array(hashBuffer)]
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('')
+  if (digest !== expectedHash) {
+    throw new Error('Paper integrity check failed. Do not use this paper; contact the administrator.')
+  }
 }
 
 function readSession(): Session | null {

@@ -10,3 +10,4 @@ cryptography==44.0.1
 python-multipart==0.0.20
 email-validator==2.2.0
 slowapi==0.1.9
+reportlab>=4.2,<5

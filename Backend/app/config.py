@@ -5,18 +5,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    smtp_host: str = "smtp.gmail.com"
-    smtp_port: int = 587
-    smtp_email: str = ""
-    smtp_app_password: str = ""
-
     database_url: str
     jwt_secret: str
     jwt_issuer: str = "ghost-paper"
     app_encryption_key: str
-
-    # Dedicated secret for hashing exam access codes
-    access_code_pepper: str
 
     allowed_origins: str = "http://localhost:5173"
     access_token_minutes: int = 10
@@ -56,15 +48,5 @@ class Settings(BaseSettings):
             )
 
         return value
-
-    @field_validator("access_code_pepper")
-    @classmethod
-    def require_access_code_pepper(cls, value: str) -> str:
-        if len(value) < 32:
-            raise ValueError(
-                "ACCESS_CODE_PEPPER must contain at least 32 characters"
-            )
-        return value
-
 
 settings = Settings()

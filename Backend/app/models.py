@@ -177,19 +177,19 @@ class Paper(Base):
         back_populates="paper", cascade="all, delete-orphan"
     )
 
-    access_codes: Mapped[list["PaperAccessCode"]] = relationship(
+    access_grants: Mapped[list["PaperAccessGrant"]] = relationship(
         back_populates="paper", cascade="all, delete-orphan"
     )
 
 
-class PaperAccessCode(Base):
-    __tablename__ = "paper_access_codes"
+class PaperAccessGrant(Base):
+    __tablename__ = "paper_access_grants"
 
     __table_args__ = (
         UniqueConstraint(
             "paper_id",
             "centre_id",
-            name="uq_paper_access_code_centre",
+            name="uq_paper_access_grant_centre",
         ),
     )
 
@@ -209,24 +209,8 @@ class PaperAccessCode(Base):
         index=True,
     )
 
-    # Store only the HMAC-SHA256 hash.
-    code_hash: Mapped[str] = mapped_column(String(64))
-
-    # Code becomes valid one hour before the examination.
-    valid_from: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True)
-    )
-
-    # Security code expires after 10 minutes.
-    expires_at: Mapped[datetime | None] = mapped_column(
+    access_expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        nullable=True,
-    )
-
-    # Verified access expires 3 hours after exam start.
-    access_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
     )
 
     failed_attempts: Mapped[int] = mapped_column(
@@ -241,14 +225,6 @@ class PaperAccessCode(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    sent_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-
-    email_status: Mapped[str] = mapped_column(
-        String(20), default="pending"
-    )
-
     invalidated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -258,7 +234,7 @@ class PaperAccessCode(Base):
     )
 
     paper: Mapped["Paper"] = relationship(
-        back_populates="access_codes"
+        back_populates="access_grants"
     )
 
 

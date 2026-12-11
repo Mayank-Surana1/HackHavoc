@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import AuditEvent, Paper, TrusteeApproval, Vote
+from ..models import AuditEvent, Paper, PaperAccessGrant, TrusteeApproval, Vote
 from ..schemas import PaperOut
 
 
@@ -57,6 +57,14 @@ def paper_outputs(db: Session, papers: list[Paper]) -> list[PaperOut]:
     for paper_id, version, vote, count in rows:
         counts.setdefault((paper_id, version), {})[vote] = count
 
+    recipient_counts = dict(
+        db.execute(
+            select(PaperAccessGrant.paper_id, func.count())
+            .where(PaperAccessGrant.paper_id.in_(paper_ids))
+            .group_by(PaperAccessGrant.paper_id)
+        ).all()
+    )
+
     output = []
 
     for paper in papers:
@@ -72,6 +80,7 @@ def paper_outputs(db: Session, papers: list[Paper]) -> list[PaperOut]:
                 exam_start_at=paper.exam_start_at,
                 approvals=votes.get(Vote.APPROVE, 0),
                 rejections=votes.get(Vote.REJECT, 0),
+                recipient_count=recipient_counts.get(paper.id, 0),
             )
         )
 

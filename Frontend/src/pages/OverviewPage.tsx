@@ -1,4 +1,4 @@
-import { Activity, ArrowUpRight, Check, ChevronDown, ClipboardList, Fingerprint, Shield } from 'lucide-react'
+import { Activity, ArrowUpRight, Check, ClipboardList, Fingerprint, Shield } from 'lucide-react'
 import { StatusBadge } from '../components/StatusBadge'
 import type { DashboardCard, DashboardSummary, Paper } from '../types'
 
@@ -79,7 +79,6 @@ export function OverviewPage({ summary, papers, onOpen }: { summary: DashboardSu
           <p className="text-sm font-semibold">Traceable by design</p>
           <p className="mt-0.5 text-xs text-muted">Each paper version carries a SHA-256 fingerprint and records review actions.</p>
         </div>
-        <ChevronDown size={16} className="ml-auto rotate-[-90deg] text-muted" />
       </div>
       {!summary && <p className="mt-3 flex items-center gap-1 text-[11px] text-muted"><Activity size={12} /> Loading live workspace totals…</p>}
     </>

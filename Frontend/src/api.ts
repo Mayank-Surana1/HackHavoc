@@ -1,7 +1,20 @@
 import type { Session } from './types'
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:8000/api'
+// In development Vite proxies /api to FastAPI, avoiding browser CORS and
+// localhost IPv4/IPv6 mismatches. Production can override this with VITE_API_URL.
+const API = import.meta.env.VITE_API_URL || '/api'
 let refreshInFlight: Promise<string | null> | null = null
+
+async function readJson<T>(response: Response): Promise<T> {
+  const contentType = response.headers.get('content-type') || ''
+  if (!contentType.includes('application/json')) {
+    const preview = (await response.text()).slice(0, 120).replace(/\s+/g, ' ')
+    throw new Error(
+      `Expected JSON from ${response.url}, but received ${contentType || 'an unknown content type'}. Check VITE_API_URL. Response starts: ${preview}`,
+    )
+  }
+  return response.json() as Promise<T>
+}
 
 function latestAccessToken(fallback?: string): string | undefined {
   try {
@@ -22,7 +35,7 @@ async function refreshAccessToken(): Promise<string | null> {
         })
         if (!response.ok) return null
 
-        const refreshed = await response.json() as { access_token: string }
+        const refreshed = await readJson<{ access_token: string }>(response)
         const stored = JSON.parse(sessionStorage.getItem('gp-session') || 'null') as Session | null
         if (stored) {
           sessionStorage.setItem('gp-session', JSON.stringify({
@@ -51,6 +64,13 @@ function requestWithToken(path: string, token: string | undefined, options: Requ
       ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
       ...options.headers,
     },
+  }).catch(cause => {
+    if (cause instanceof TypeError) {
+      throw new Error(
+        `Cannot reach the API at ${API}. Browser address: ${window.location.origin}. Check that FastAPI is running and ALLOWED_ORIGINS includes this exact address.`,
+      )
+    }
+    throw cause
   })
 }
 
@@ -68,10 +88,31 @@ export async function request<T>(path: string, token?: string, options: RequestI
   }
 
   if (!response.ok) {
-    const body = await response.json().catch(() => ({}))
+    const body = await readJson<{ detail?: string }>(response).catch((): { detail?: string } => ({}))
     throw new Error(body.detail || `Request failed (${response.status})`)
   }
-  return response.json()
+  return readJson<T>(response)
+}
+
+export async function requestBlob(path: string, token?: string): Promise<Blob> {
+  let response = await requestWithToken(path, token, { method: 'GET' })
+
+  if (response.status === 401 && token) {
+    const freshToken = await refreshAccessToken()
+    if (freshToken) {
+      response = await requestWithToken(path, freshToken, { method: 'GET' })
+    } else {
+      window.dispatchEvent(new Event('gp:session-expired'))
+      throw new Error('Your session expired. Please sign in again.')
+    }
+  }
+
+  if (!response.ok) {
+    const body = await readJson<{ detail?: string }>(response).catch((): { detail?: string } => ({}))
+    throw new Error(body.detail || `Request failed (${response.status})`)
+  }
+
+  return response.blob()
 }
 
 export async function logoutSession(): Promise<void> {

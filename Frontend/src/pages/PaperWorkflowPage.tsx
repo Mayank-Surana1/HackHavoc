@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { ArrowDownToLine, Plus } from 'lucide-react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
+import { ArrowDownToLine, Plus, ShieldCheck } from 'lucide-react'
 import { request } from '../api'
 import { StatusBadge } from '../components/StatusBadge'
 import type { Centre, Paper, Session } from '../types'
@@ -12,14 +12,19 @@ type Props = {
   onRelease: (id: string) => void
   onCreate: (payload: unknown) => Promise<void>
   onDownload: (id: string) => void
+  onVerifyPaperAccess: (id: string, code: string) => Promise<void>
+  verifiedPaperContents: Record<string, string>
 }
 
-export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, onCreate, onDownload }: Props) {
+export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, onCreate, onDownload, onVerifyPaperAccess, verifiedPaperContents }: Props) {
   const isAdmin = session.role === 'admin'
   const title = session.role === 'trustee' ? 'Review queue' : session.role === 'centre' ? 'Released to your centre' : 'All examination papers'
   const [openReview, setOpenReview] = useState<string | null>(null)
   const [reviewText, setReviewText] = useState('')
   const [reviewError, setReviewError] = useState('')
+  const [accessCodes, setAccessCodes] = useState<Record<string, string>>({})
+  const [verifyingPaperId, setVerifyingPaperId] = useState<string | null>(null)
+  const [visiblePaperId, setVisiblePaperId] = useState<string | null>(null)
 
   async function toggleReview(paperId: string) {
     if (openReview === paperId) {
@@ -37,6 +42,20 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
     }
   }
 
+  async function submitAccessCode(event: FormEvent<HTMLFormElement>, paperId: string) {
+    event.preventDefault()
+    const code = accessCodes[paperId] ?? ''
+    setVerifyingPaperId(paperId)
+    try {
+      await onVerifyPaperAccess(paperId, code)
+      setVisiblePaperId(paperId)
+    } catch {
+      // The app-level error banner displays the API's specific message.
+    } finally {
+      setVerifyingPaperId(null)
+    }
+  }
+
   return (
     <>
       {isAdmin && <NewPaperForm token={session.access_token} busy={busy} onCreate={onCreate} />}
@@ -45,7 +64,11 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
           <div>
             <h2 className="text-sm font-semibold">{title}</h2>
             <p className="mt-1 text-xs text-muted">
-              {session.role === 'trustee' ? 'Your vote applies to this exact paper version.' : 'Status changes are recorded in the audit trail.'}
+              {session.role === 'trustee'
+                ? 'Your vote applies to this exact paper version.'
+                : session.role === 'centre'
+                  ? 'Enter the current six-digit code from your enrolled authenticator app to open a paper.'
+                  : 'Status changes are recorded in the audit trail.'}
             </p>
           </div>
           <span className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-muted">{papers.length} records</span>
@@ -58,10 +81,11 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
             </thead>
             <tbody className="divide-y divide-line">
               {papers.map(paper => (
-                <tr key={paper.id} className="transition hover:bg-slate-50/60">
+                <Fragment key={paper.id}>
+                <tr className="transition hover:bg-slate-50/60">
                   <td className="px-5 py-4">
                     <p className="text-sm font-semibold">{paper.id}</p>
-                    <p className="mt-1 text-xs text-muted">{paper.centre_id} · version {paper.version}</p>
+                    <p className="mt-1 text-xs text-muted">{session.role === 'centre' ? `Version ${paper.version}` : `Shared with ${paper.recipient_count ?? 1} centre${(paper.recipient_count ?? 1) === 1 ? '' : 's'} · version ${paper.version}`}</p>
                   </td>
                   <td className="px-5 py-4 text-sm text-muted">{new Date(paper.release_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
                   <td className="px-5 py-4">
@@ -82,11 +106,43 @@ export function PaperWorkflowPage({ session, papers, busy, onVote, onRelease, on
                       </div>
                     ) : session.role === 'admin' && paper.status === 'approved' ? (
                       <button disabled={busy} onClick={() => onRelease(paper.id)} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">Release paper</button>
-                    ) : session.role === 'centre' && paper.status === 'released' ? (
-                      <button onClick={() => onDownload(paper.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs font-medium hover:bg-slate-50"><ArrowDownToLine size={14} /> Download</button>
+                    ) : session.role === 'centre' && paper.status === 'released' ? verifiedPaperContents[paper.id] ? (
+                      <button type="button" onClick={() => setVisiblePaperId(current => current === paper.id ? null : paper.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs font-medium hover:bg-slate-50">
+                        <ShieldCheck size={14} />{visiblePaperId === paper.id ? 'Hide paper' : 'View verified paper'}
+                      </button>
+                    ) : (
+                      <form onSubmit={event => void submitAccessCode(event, paper.id)} className="flex items-center justify-end gap-2">
+                        <input
+                          aria-label="Six-digit authenticator code"
+                          name={`code-${paper.id}`}
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          pattern="[0-9]{6}"
+                          maxLength={6}
+                          required
+                          value={accessCodes[paper.id] ?? ''}
+                          onChange={event => setAccessCodes(current => ({ ...current, [paper.id]: event.target.value.replace(/\D/g, '').slice(0, 6) }))}
+                          placeholder="6-digit code"
+                          className="w-32 rounded-lg border border-line px-3 py-2 text-xs text-ink placeholder:text-slate-500 focus:border-accent focus:outline-none focus:ring-2 focus:ring-blue-100"
+                        />
+                        <button disabled={verifyingPaperId === paper.id || accessCodes[paper.id]?.length !== 6} className="rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50">
+                          {verifyingPaperId === paper.id ? 'Checking…' : 'Verify'}
+                        </button>
+                      </form>
                     ) : <span className="text-xs text-muted">—</span>}
                   </td>
                 </tr>
+                {session.role === 'centre' && visiblePaperId === paper.id && verifiedPaperContents[paper.id] && (
+                  <tr><td colSpan={5} className="bg-slate-50 px-5 py-4">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <div><h3 className="text-sm font-semibold">Verified examination paper</h3><p className="mt-1 text-xs text-muted">Access remains available until the exam access window expires.</p></div>
+                      <button type="button" onClick={() => onDownload(paper.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-2 text-xs font-medium hover:bg-slate-50"><ArrowDownToLine size={14} /> Download PDF</button>
+                    </div>
+                    <pre className="max-h-[34rem] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-white p-4 text-xs leading-6 text-ink">{formatQuestionPaper(verifiedPaperContents[paper.id])}</pre>
+                  </td></tr>
+                )}
+                </Fragment>
               ))}
               {openReview && <tr><td colSpan={5} className="bg-slate-50 px-5 py-4"><pre className="max-h-[28rem] overflow-auto whitespace-pre-wrap rounded-xl border border-line bg-white p-4 text-xs leading-5 text-ink">{reviewText}</pre></td></tr>}
               {papers.length === 0 && <tr><td colSpan={5} className="px-5 py-12 text-center text-sm text-muted">No papers to show yet.</td></tr>}
@@ -112,9 +168,11 @@ function NewPaperForm({ token, busy, onCreate }: { token: string; busy: boolean;
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const releaseTime = new Date(String(form.get('release_at')))
+    const examStartTime = new Date(String(form.get('exam_start_at')))
     await onCreate({
-      centre_id: form.get('centre_id'),
+      centre_id: form.get('centre_id') === 'all' ? null : form.get('centre_id'),
       release_at: releaseTime.toISOString(),
+      exam_start_at: examStartTime.toISOString(),
     })
   }
 
@@ -122,21 +180,38 @@ function NewPaperForm({ token, busy, onCreate }: { token: string; busy: boolean;
     <form onSubmit={submit} className="mb-5 rounded-2xl border border-line bg-white p-5 shadow-soft">
       <div className="flex items-center gap-2"><Plus size={16} className="text-accent" /><h2 className="text-sm font-semibold">Generate a paper from approved questions</h2></div>
       <div className="mt-4 grid gap-3 md:grid-cols-2">
-        <label className="text-xs font-medium text-muted">Approved centre
-          <select name="centre_id" required defaultValue="" className="mt-1.5 w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-ink">
-            <option value="" disabled>{centres.length ? 'Choose a centre' : 'No approved centres available'}</option>
+        <label className="text-xs font-medium text-muted">Send to
+          <select name="centre_id" required defaultValue="all" className="mt-1.5 w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-ink">
+            <option value="all" disabled={centres.length === 0}>All approved centres ({centres.length})</option>
             {centres.map(centre => <option key={centre.id} value={centre.id}>{centre.centre_name}</option>)}
           </select>
         </label>
         <label className="text-xs font-medium text-muted">Scheduled release time
           <input name="release_at" type="datetime-local" required className="mt-1.5 w-full rounded-lg border border-line px-3 py-2.5 text-sm text-ink" />
         </label>
+        <label className="text-xs font-medium text-muted">Examination start time
+          <input name="exam_start_at" type="datetime-local" required className="mt-1.5 w-full rounded-lg border border-line px-3 py-2.5 text-sm text-ink" />
+        </label>
       </div>
       {error && <p className="mt-2 text-xs text-rose-700">{error}</p>}
-      <p className="mt-2 text-xs text-muted">The API selects 90 approved questions across ten topics, with nine per topic and no more than six from one setter. Five active trustees are required; three approvals unlock the scheduled release.</p>
+      <p className="mt-2 text-xs text-muted">Choose all approved centres to create one shared paper. It enters trustee review once; after three of five trustees approve, the admin releases it and every selected centre can access it in-app at the scheduled time using its authenticator app. The API selects 30 approved MCQs: three from each of ten topics, with at most six questions from any setter.</p>
       <button disabled={busy || centres.length === 0} className="mt-3 rounded-lg bg-ink px-3.5 py-2.5 text-xs font-semibold text-white disabled:opacity-60">
         {busy ? 'Generating…' : 'Generate and send for trustee review'}
       </button>
     </form>
   )
+}
+
+function formatQuestionPaper(content: string): string {
+  try {
+    const paper = JSON.parse(content) as { title?: string; questions?: Array<{ topic: string; difficulty: number; body: string; options?: string[] }> }
+    if (!Array.isArray(paper.questions)) return content
+    const questions = paper.questions.map((question, index) => [
+      `${index + 1}. ${question.body}  [${question.topic} · Level ${question.difficulty}]`,
+      ...(question.options ?? []).map((option, optionIndex) => `   ${String.fromCharCode(65 + optionIndex)}. ${option}`),
+    ].join('\n')).join('\n\n')
+    return `${paper.title ?? 'Examination Paper'}\n\n${questions}`
+  } catch {
+    return content
+  }
 }
